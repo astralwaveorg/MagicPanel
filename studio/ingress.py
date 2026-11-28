@@ -1,7 +1,14 @@
 """Verify OmniSub's parsed node against its source before any consumer can store it."""
+import base64
 import re
 from urllib.parse import parse_qsl, unquote, urlsplit
 from .dialects import hy2_secret
+
+
+# Node parsing needs no rules. An omitted config loads OmniSub's remote default even for list=true.
+_NODE_PROFILE = "data:text/plain;base64," + base64.b64encode(
+    b"[custom]\nenable_rule_generator=false\n"
+).decode("ascii")
 
 
 def _port(node):
@@ -18,7 +25,7 @@ def checked_uris(uris, convert):
     for start in range(0, len(uris), 80):
         batch = uris[start:start + 80]
         doc = load(convert({"target": "clash", "list": "true", "emoji": "false",
-                            "sort": "false", "insert": "false", "url": "|".join(batch)}))
+                            "sort": "false", "insert": "false", "config": _NODE_PROFILE, "url": "|".join(batch)}))
         rows = doc.get("proxies") if isinstance(doc, dict) else None
         if not isinstance(rows, list) or len(rows) != len(batch):
             raise ValueError("部分输入未被解析，请按协议分批检查")

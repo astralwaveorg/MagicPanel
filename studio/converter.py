@@ -170,7 +170,7 @@ def build(d):
         cfg={"mode":"rule","allow-lan":False,"proxies":nodes,"proxy-groups":[g],"rules":rules(d)}
         if d["preset"]=="acl":cfg.update(public_routing(nodes))
         if kind in ("stash","mihomo"):
-            raw=subscription.render(cc.dump(cfg),"https://example.invalid/sub",0,{**d,"_engine":eng})
+            raw=subscription.render(cc.dump(cfg),"https://example.invalid/sub",0,{**d,"_engine":eng},yaml_revision=2)
             if kind=="mihomo":
                 import sqlite3
                 from .corecheck import verify

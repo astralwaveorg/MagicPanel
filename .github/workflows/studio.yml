@@ -36,3 +36,9 @@ jobs:
       - name: Inspect the isolated workspace in Chrome
         shell: bash
         run: bash studio/ops/browser-check.sh
+      - name: Verify local conversion without Internet access
+        shell: bash
+        run: |
+          docker build -t studio-offline-proof studio
+          engine=$(python -c 'import yaml; print(yaml.safe_load(open("studio/compose.yaml"))["services"]["subconverter-extended"]["image"])')
+          bash studio/ops/offline-conversion-check.sh studio-offline-proof "$engine"
