@@ -113,3 +113,18 @@ def test_yaml_rejects_ambiguous_credentials_and_recursive_aliases():
     with pytest.raises(ValueError,match="循环"):
         cc.load("x: &loop [*loop]")
     assert cc.load("x: &defaults {port: 443}\ny: {<<: *defaults, port: 80}")["y"]["port"]==80
+
+
+def test_published_yaml_does_not_rerun_the_current_node_compiler(monkeypatch):
+    from studio import dialects
+    secret=secrets.token_urlsafe(12)
+    raw=cc.dump({"proxies":[{"name":"port-range","type":"hysteria2","server":"example.net","auth":secret,"mport":"34000:34100"}]})
+    opts={"_engine":"mihomo","list":True}
+    old=cc.load(subscription.render(raw,"https://example.net",3,opts))["proxies"][0]
+    assert old["password"]==secret and old["mport"]=="34000:34100" and "port" not in old
+    normalized=dialects.normalize(old,"mihomo")
+    assert normalized["ports"]=="34000-34100" and normalized["port"]==34000
+    monkeypatch.setattr(dialects,"normalize",lambda *_:pytest.fail("compiled an already published release"))
+    current=cc.load(subscription.render(cc.dump({"proxies":[normalized]}),"https://example.net",4,opts,2))
+    assert current["proxies"]==[normalized]
+    with pytest.raises(ValueError):subscription.render(raw,"https://example.net",4,opts,999)

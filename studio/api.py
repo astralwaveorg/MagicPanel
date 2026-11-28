@@ -201,7 +201,7 @@ def feed(token:str,req:Request):
                 if len(kinds)==1:engine=kinds.pop()
         if not engine and any(n.get("type") in ("hy2","hysteria2") for n in cc.load(data).get("proxies",[])):
             raise ValueError("归档配置未记录目标内核，请使用带平台和格式的统一订阅")
-        raw=subs.render(data,root,rev,{"_engine":engine}) if engine else cc.materialize(data,root,rev)
+        raw=subs.render(data,root,rev,{"_engine":engine},f.get("yaml_revision",1)) if engine else cc.materialize(data,root,rev)
     return raw_response(req,raw,"text/yaml")
 @app.api_route("/feed/{token}/r/{rev}/{key}",methods=["GET","HEAD"])
 def feed_resource(token:str,rev:int,key:str,req:Request):
@@ -295,7 +295,7 @@ def subscription_config(token:str,req:Request):
             raw=value.encode()
         else:
             from .serve_cache import get
-            raw=get(entry,rid,root,opts,lambda:subs.render(s.read_blob(c,entry["config"]),root,rid,opts))
+            raw=get(entry,rid,root,opts,lambda:subs.render(s.read_blob(c,entry["config"]),root,rid,opts,entry.get("yaml_revision",1)))
     resp=raw_response(req,raw,"text/plain" if conf else "text/yaml")
     resp.headers["Content-Disposition"]=subs.disposition(name,"conf" if conf else "yaml")
     resp.headers["X-Studio-Release"]=str(rid)

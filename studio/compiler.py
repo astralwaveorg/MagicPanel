@@ -181,7 +181,7 @@ def publish(c,actor,expected,force=False):
                 verify(c,cfg,text)
         except (ValueError,TypeError,KeyError) as e:
             raise ValueError(f"{t['name']} · {ws['networks'][network]['name']}：{e}") from None
-        manifests[pair]={"config":s.put_blob(c,text.encode()),"resources":resources,"engine":t["engine"]}
+        manifests[pair]={"config":s.put_blob(c,text.encode()),"resources":resources,"engine":t["engine"],"yaml_revision":2}
         return manifests[pair]
     # Even a platform without an enrolled device must have a valid baseline.
     for tid in ws["templates"]:build(tid,"default")

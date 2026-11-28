@@ -11,7 +11,7 @@ LOCK=Lock()
 def get(entry,rid,root,options,render):
     global USED
     # Keys contain no token; the origin is part of the digest as resource URLs are absolute.
-    key=(entry["config"],rid,store.digest(root.encode()),tuple(sorted((k,v) for k,v in options.items() if k in ("list","sort","tfo","scv","_engine"))))
+    key=(entry["config"],entry.get("yaml_revision",1),rid,store.digest(root.encode()),tuple(sorted((k,v) for k,v in options.items() if k in ("list","sort","tfo","scv","_engine"))))
     with LOCK:
         found=CACHE.get(key)
         if found is not None:

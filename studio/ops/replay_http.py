@@ -1,0 +1,73 @@
+"""Run inside an isolated, network-none Studio image; expose only an aggregate digest."""
+import hashlib,http.client,json,os,re,shutil,subprocess,sys,time
+from pathlib import Path
+from urllib.parse import urlencode
+from studio import store as s,subscription
+def demand(test,why):
+    if not test:raise RuntimeError(why)
+def run():
+    s.ROOT.mkdir(mode=0o700)
+    for name in ("master.key","studio.sqlite3"):shutil.copyfile(Path("/recovery")/name,s.ROOT/name)
+    s.init()
+    with s.tx(True) as c:
+        c.execute('UPDATE automation SET enabled=0')
+        # No network egress or host ports; all background writes stay in the disposable copy.
+        r=c.execute("SELECT token FROM subscription_key WHERE id=1").fetchone()
+        demand(r,"missing existing feed key")
+        token=s.unseal(r[0]).decode();rid,cat=subscription.catalog(c,token)
+        devices=[s.unseal(row[0]).decode() for row in c.execute('select token from devices order by id')]
+    h="127.0.0.1";port=8043
+    server=subprocess.Popen([sys.executable,"-m","uvicorn","studio.api:app","--host",h,"--port",str(port),"--no-access-log"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    def fetch(path,method="GET",headers=None):
+        conn=http.client.HTTPConnection(h,port,timeout=12)
+        try:
+            conn.request(method,path,headers=headers or {});resp=conn.getresponse()
+            return resp.status,dict((k.lower(),v) for k,v in resp.getheaders()),resp.read()
+        finally:conn.close()
+    try:
+        for _ in range(200):
+            if server.poll() is not None:raise RuntimeError("server stopped before health check")
+            try:
+                if fetch('/healthz')[0]==200:break
+            except OSError:pass
+            time.sleep(.05)
+        else:raise RuntimeError("server health check timeout")
+        refs=set();out=[];options=[];probe=None
+        prefix='/sub/'+token+'/r/'+str(rid)+'/'
+        for pid,p in sorted(cat['deliveryProfiles'].items()):
+            for e,tid in sorted(p['adapters'].items()):
+                for n,entry in sorted(cat['targets'][tid].items()):
+                    path='/sub/'+token+'?'+urlencode(dict(template=pid,type=e,network=n))
+                    code,hdr,b=fetch(path);demand(code==200 and hdr.get('x-studio-release')==str(rid),"configuration status or release changed")
+                    digest=hashlib.sha256(b).hexdigest();demand(hdr.get('etag')=='"'+digest+'"',"incorrect configuration ETag")
+                    out.append([pid,e,n,digest,hdr.get('content-type'),hdr.get('content-disposition')])
+                    refs.update(re.findall(re.escape(prefix)+r'([a-f0-9]{64})(?![a-f0-9])',b.decode()))
+                    if probe is None:probe=(path,hdr['etag'])
+                    if e in ("mihomo","stash") and n=="default":
+                        flags={"list":"true","sort":"true","scv":"false"}
+                        if e=="mihomo":flags["tfo"]="false"
+                        code,meta,content=fetch(path+'&'+urlencode(flags))
+                        demand(code==200 and meta.get('x-studio-release')==str(rid),"config options failed")
+                        options.append([pid,e,hashlib.sha256(content).hexdigest()])
+        demand(probe is not None,"no issued configurations")
+        code,_,b=fetch(probe[0],headers={"If-None-Match":probe[1]});demand(code==304 and not b,"conditional request failed")
+        assets=[]
+        for key in sorted(refs):
+            code,hdr,b=fetch(prefix+key)
+            demand(code==200 and hashlib.sha256(b).hexdigest()==key,"immutable resource mismatch")
+            assets.append([key,hdr.get('content-type')])
+        dev=[]
+        for i,dt in enumerate(devices):
+            code,hdr,b=fetch('/feed/'+dt+'/config.yaml')
+            dev.append([i,code,hashlib.sha256(b).hexdigest(),hdr.get('content-type')])
+        demand(all(x[1]==200 for x in dev),"an issued device feed failed")
+        print(json.dumps(dict(release=rid,configs=len(out),list_variants=len(options),resources=len(assets),devices=len(dev),fingerprint=hashlib.sha256(json.dumps([out,options,assets,dev],sort_keys=True).encode()).hexdigest())))
+    finally:
+        server.terminate()
+        try:server.wait(timeout=5)
+        except subprocess.TimeoutExpired:server.kill();server.wait()
+if __name__=='__main__':
+    try:run()
+    except Exception as e:
+        print('Replay failed:',str(e) if type(e)==RuntimeError else type(e).__name__,file=sys.stderr)
+        raise SystemExit(1)

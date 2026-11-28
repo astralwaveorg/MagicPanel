@@ -51,6 +51,13 @@ else
   docker run --rm --network none --read-only --tmpfs /tmp --user "$(id -u):$(id -g)" \
     -v "$state:/state" -v "$snapdir:/recovery" "magicpanel-studio:$rev" \
     python -m studio.recovery /state "/recovery/$(basename "$dst")"
+  # Verify the existing published feeds separately from compilation of the current draft.
+  if test -n "$previous" && test -f "$previous/.env"; then
+    old_cid=$(cd "$previous" && docker compose ps -q studio)
+    test -n "$old_cid"
+    old_image=$(docker inspect --format '{{.Image}}' "$old_cid")
+    bash ops/verify-replay.sh "$old_image" "magicpanel-studio:$rev" "$dst"
+  fi
   # Build every output from the isolated recovery copy. Fail before changing the running service.
   docker run --rm -i --network none --read-only --tmpfs /tmp --user "$(id -u):$(id -g)" \
     -e STUDIO_DATA=/tmp/check -e STUDIO_REQUIRE_CORE=1 -v "$base/core:/opt/studio-core:ro" \

@@ -74,9 +74,12 @@ def options(items,cat):
     if entry.get("format")=="conf" and FLAGS.intersection(opts):raise ValueError("此客户端使用完整配置，不接受 YAML 节点参数")
     opts["_engine"]=engine
     return entry,opts,name
-def render(raw,root,rid,opts):
-    from .dialects import normalize
-    cfg=cc.load(raw);nodes=[normalize(n,opts["_engine"]) for n in cfg.get("proxies",[])]
+def render(raw,root,rid,opts,yaml_revision=1):
+    cfg=cc.load(raw);nodes=cfg.get("proxies",[])
+    if yaml_revision==1:
+        from .published_yaml import read_node
+        nodes=[read_node(n,opts["_engine"]) for n in nodes]
+    elif yaml_revision!=2:raise ValueError("无法读取此版本的 YAML 产物")
     if "proxies" in cfg:cfg["proxies"]=nodes
     # Dynamic overrides cannot be applied honestly to external proxy providers.
     if cfg.get("proxy-providers") and any(k in opts for k in ("tfo","scv")):raise ValueError("带节点提供者的配置不支持全局节点参数")

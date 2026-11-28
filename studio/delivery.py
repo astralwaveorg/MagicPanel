@@ -15,7 +15,7 @@ def portable(c,entry,engine,router=False):
             if g["type"] in ("fallback","url-test","load-balance"):g.setdefault("url","https://www.gstatic.com/generate_204")
         from .corecheck import verify
         verify(c,cfg,cc.dump(cfg))
-    return {**entry,"config":s.put_blob(c,cc.dump(cfg).encode())}
+    return {**entry,"yaml_revision":2,"config":s.put_blob(c,cc.dump(cfg).encode())}
 
 def prepare(c,rid,cat):
     profiles=copy.deepcopy(cat["profiles"]);targets={};cache={}
@@ -34,7 +34,7 @@ def prepare(c,rid,cat):
                     if "proxies" in cfg:cfg["proxies"]=[normalize(n,engine) for n in cfg["proxies"]]
                     text=cc.dump(cfg)
                     if engine=="mihomo":verify(c,cfg,text)
-                    cache[k]={**entry,"engine":engine,"config":s.put_blob(c,text.encode())}
+                    cache[k]={**entry,"engine":engine,"yaml_revision":2,"config":s.put_blob(c,text.encode())}
                 targets[tid][net]=cache[k]
     for pid,p in list(profiles.items()):
         if p["platform"] not in ("macos","ios","tvos"):continue
