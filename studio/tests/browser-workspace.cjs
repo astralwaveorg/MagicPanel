@@ -25,6 +25,9 @@ try{
   await form.getByLabel('输出格式').selectOption('mixed');assert.equal(await form.getByLabel('分流模板').count(),0)
   await form.getByLabel('输出格式').selectOption('mihomo');await form.locator('summary').click();await fits('converter options');await form.locator('summary').click()
   if(process.env.STUDIO_QA_SHOTS){const dir=process.env.STUDIO_QA_SHOTS;await p.evaluate(()=>window.scrollTo(0,0));await p.screenshot({path:dir+'/converter-'+width+'.png'})}
+  await nav('规则管理')
+  assert.deepEqual(await p.locator('.tabs button').allTextContents(),['客户端规则','远程规则','规则条目','仓库规则集'])
+  assert.equal(await p.getByRole('button',{name:'客户端规则',exact:true}).getAttribute('aria-pressed'),'true')
   await nav('平台模板');await fits('templates')
   assert(await p.locator('.title').evaluate(e=>e.offsetHeight<120),'page heading too tall')
   await p.getByRole('button',{name:'新建模板',exact:true}).click();await p.getByRole('dialog',{name:'创建平台模板'}).waitFor();await fits('dialog');await p.keyboard.press('Escape')
@@ -54,12 +57,39 @@ try{
   await p.route('**/api/rule-repo/review',r=>r.fulfill({json:{digest:'test-digest',truncated:false,diff:'- old\n+ new'}}))
   await p.getByRole('button',{name:'仓库规则集',exact:true}).click()
   await p.getByRole('button',{name,exact:true}).click();await p.getByLabel('规则正文').fill(sample+'  - DOMAIN,example.net\n')
+  await p.getByRole('button',{name:'调整正文顺序'}).click()
+  const bodySorter=p.getByRole('region',{name:'调整正文顺序'})
+  await bodySorter.locator('.sort-row').last().getByRole('checkbox').check()
+  await bodySorter.getByRole('button',{name:'置顶'}).click()
+  await bodySorter.getByRole('button',{name:'保存顺序'}).click()
+  await p.getByRole('status').filter({hasText:'已调整编辑区内的顺序'}).waitFor()
+  assert.equal(await p.getByLabel('规则正文').inputValue(),'payload:\n  - DOMAIN,example.net\n  - DOMAIN-SUFFIX,example.org\n')
   await p.getByRole('button',{name:'预览提交差异'}).click();await p.getByRole('button',{name:'确认提交 GitHub'}).waitFor();assert(await p.getByRole('button',{name:'确认提交 GitHub'}).isDisabled())
   await fits('repository');await p.getByRole('button',{name:'取消',exact:true}).click()
-  for(const tab of ['规则条目','规则资源']){
+  for(const tab of ['规则条目','远程规则']){
    await p.getByRole('button',{name:tab,exact:true}).click();await fits(tab)
+   if(tab==='规则条目'){
+    const boxes=await p.getByRole('group',{name:'列表操作'}).locator(':scope > button').evaluateAll(es=>es.map(e=>[e.textContent.trim(),Math.round(e.getBoundingClientRect().top)]))
+    assert.deepEqual(boxes.map(b=>b[0]),['手动排序','批量导入','导出当前规则','检查规则冲突'])
+    assert.equal(new Set(boxes.map(b=>b[1])).size,1,'rule actions must share a row at '+width+'px')
+   }else{
+    await p.getByRole('button',{name:'调整引用顺序'}).click()
+    await p.getByRole('region',{name:'调整引用顺序'}).getByRole('button',{name:'取消'}).click()
+   }
   }
-  await nav('节点与来源');await p.getByRole('button',{name:'客户端适配',exact:true}).click();await p.getByRole('heading',{name:'客户端节点适配'}).waitFor();await fits('native compatibility');await p.getByRole('button',{name:'订阅来源',exact:true}).click();await fits('sources');await nav('运行状态');await p.getByRole('heading',{name:'最近操作'}).waitFor();await fits('operations')
+  await nav('节点来源');await p.getByRole('button',{name:'客户端适配',exact:true}).click();await p.getByRole('heading',{name:'客户端节点适配'}).waitFor();await fits('native compatibility');await p.getByRole('button',{name:'订阅来源',exact:true}).click();await fits('sources')
+  if(width===1366){
+   await p.getByRole('button',{name:'＋ 添加订阅来源'}).click()
+   const add=p.getByRole('dialog');await add.getByLabel('来源名称').fill('界面验收');await add.getByLabel('订阅地址（留空保留原地址）').fill('https://example.org/test')
+   await add.getByRole('button',{name:'保存草稿'}).click()
+   const row=p.locator('.list article').filter({hasText:'界面验收'})
+   await row.getByRole('button',{name:'立即刷新'}).waitFor()
+   await row.getByRole('button',{name:'删除来源'}).click();await p.getByRole('dialog').getByRole('button',{name:'取消'}).click()
+   await row.getByRole('button',{name:'删除来源'}).click()
+   await p.getByRole('dialog').getByRole('button',{name:'删除来源和节点'}).click()
+   await row.waitFor({state:'detached'})
+  }
+  await nav('运行状态');await p.getByRole('heading',{name:'最近操作'}).waitFor();await fits('operations')
   await nav('线路方案');await p.getByRole('button',{name:'调整优先顺序'}).click();await p.getByRole('dialog').waitFor();await fits('ordering');await p.keyboard.press('Escape')
   await nav('发布记录');await fits('release');await p.getByRole('button',{name:'查看配置差异'}).click();await p.getByRole('dialog').waitFor();await p.keyboard.press('Escape')
   await p.getByRole('button',{name:'退出',exact:true}).click();await p.getByRole('button',{name:'登录',exact:true}).waitFor();assert.deepEqual(errors,[])

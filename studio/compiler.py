@@ -199,7 +199,7 @@ def publish(c,actor,expected,force=False):
         from .subscription import issue
         issue(c)
         from . import delivery
-        delivery.prepare(c,rid,catalog)
+        delivery.prepare(c,rid,catalog,ws.get("source_removals",{}))
         if active:delivery.protect_existing_outputs(c,active["id"],rid)
         c.execute("INSERT INTO catalogs VALUES(?,?)",(rid,s.seal(s.encode(catalog))))
     c.execute("INSERT OR REPLACE INTO live VALUES(1,?)",(rid,))

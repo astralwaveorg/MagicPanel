@@ -8,7 +8,7 @@ import httpx
 from . import compiler as cc
 
 MODEL="MiniMax-M3.1-Flash"
-NODE_SCHEMES=("ss://","ssr://","trojan://","vmess://","vless://","hysteria2://","hy2://","tuic://","hysteria://")
+NODE_SCHEMES=("anytls://","ss://","ssr://","trojan://","vmess://","vless://","hysteria2://","hy2://","tuic://","hysteria://")
 def credentials():
     key=os.environ.get("MINIMAX_CODE_PLAN_KEY")
     path=Path(os.getenv("STUDIO_AI_KEY_FILE","/run/secrets/minimax"))
@@ -35,12 +35,12 @@ def clean_question(text):
     if re.search(r'://|(?:password|token|密钥|密码|cookie|authorization)\s*[:=：]|[\w-]{38,}',text,re.I):
         raise ValueError("描述中含有链接或疑似凭据。请在节点导入中粘贴，或删除凭据再提问。")
     return text
-def convert(text,engine):
+def convert(text,engine,*,subscription=False):
     text=text.strip()
-    if not text or len(text)>150000:raise ValueError("输入为空或过大")
+    if not text or len(text)>(8_000_000 if subscription else 150000):raise ValueError("输入为空或过大")
     if text.lower().startswith(NODE_SCHEMES):
         uris=text.splitlines()
-        if len(uris)>50 or any(not u.lower().startswith(NODE_SCHEMES) or "|" in u for u in uris):raise ValueError("请输入节点链接，每行一条")
+        if len(uris)>(3000 if subscription else 50) or any(not u.lower().startswith(NODE_SCHEMES) or "|" in u for u in uris):raise ValueError("请输入节点链接，每行一条")
         from .converter import sidecar
         from .ingress import checked_uris
         doc={"proxies":checked_uris(uris,sidecar)}

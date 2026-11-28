@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS client_catalogs(release INTEGER PRIMARY KEY,body BLOB
 CREATE TABLE IF NOT EXISTS text_rules(key TEXT PRIMARY KEY, blob TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS catalogs(release INTEGER PRIMARY KEY,body BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS corechecks(key TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS source_indexes(build INTEGER PRIMARY KEY,body BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS source_refresh_queue(id TEXT PRIMARY KEY,ticket TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS display_orders(kind TEXT PRIMARY KEY, ids TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS checks(kind TEXT,key TEXT,at INTEGER,error TEXT,PRIMARY KEY(kind,key));
 CREATE TABLE IF NOT EXISTS automation(id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0, failed_revision INTEGER, error TEXT NOT NULL DEFAULT '');
@@ -103,6 +105,8 @@ def workspace(c):
         raise ValueError("尚未导入初始工作区")
     w=model.expand(json.loads(unseal(row[1])))
     routing.ensure(w)
+    from .source_index import attach
+    attach(c,w)
     from .inventory import reconcile
     return row[0],reconcile(w)
 

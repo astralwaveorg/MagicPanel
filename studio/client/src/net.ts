@@ -10,7 +10,7 @@ export async function api<T=any>(path:string,body?:unknown):Promise<T>{
  if(!res.ok){const r=await res.json().catch(()=>({}));throw Error(r.detail||(res.status===401?'请登录':'请求未完成'))}return res.json()
 }
 export type Option=[string,string]
-export type Field={key:string,label:string,kind?:'select'|'area'|'password'|'text'|'ordered',options?:Option[],value?:string,hint?:string,required?:boolean}
+export type Field={key:string,label:string,kind?:'select'|'area'|'password'|'text'|'ordered'|'payload',options?:Option[],value?:string,hint?:string,required?:boolean}
 export type Form={title:string,desc?:string,fields:Field[],action?:string,run:(v:Record<string,string>)=>Promise<void>|void}
 export const entries=<T>(r:Record<string,T>)=>Object.entries(r)
 export const choices=(arr:string[]):Option[]=>arr.map(x=>[x,x])

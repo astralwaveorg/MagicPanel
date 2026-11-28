@@ -86,3 +86,10 @@ header{height:55px}.layout{min-height:calc(100dvh - 55px)}.sidebar{padding-top:2
 }
 
 .sort-trigger{margin-block:.4rem}.sort-panel{margin-block:.65rem 1rem}.sort-panel h3{margin:0}.sort-panel p{margin:.35rem 0 .75rem}.sort-tools,.sort-moves{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap}.sort-tools>input{width:min(18rem,100%)}.sort-check,.sort-row{display:flex;align-items:center;gap:.6rem}.sort-check input,.sort-row input{width:1rem;height:1rem;min-height:0;margin:0;flex:none;accent-color:var(--accent)}.sort-moves{margin-block:.7rem}.sort-moves select{width:min(19rem,100%);min-width:0}.sort-rows{max-height:23rem;overflow:auto;overscroll-behavior:contain;margin-block:.5rem .9rem;border-block:1px solid var(--edge)}.sort-row{min-height:2.7rem;padding:.45rem .3rem;margin:0;cursor:pointer}.sort-row span{overflow-wrap:anywhere;min-width:0}.sort-row small{opacity:.72}.sort-row:has(:checked){background:var(--tint)}.sort-row:focus-within{outline:2px solid currentColor;outline-offset:-2px}
+
+.rule-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:12px 0}
+.rule-toolbar>.sort-trigger{margin:0}
+.rule-toolbar>.sort-panel{flex:0 0 100%;order:1;min-width:0;margin:0}
+@media(max-width:520px){.rule-toolbar{gap:6px}.rule-toolbar>button{padding-inline:8px}}
+@media(max-width:420px){.rule-toolbar{gap:4px}.rule-toolbar>button{padding-inline:5px;font-size:13px}}
+@media(max-width:350px){.rule-toolbar>button{padding-inline:4px;font-size:12px}}

@@ -36,5 +36,6 @@ def get(url, ua="MagicPanel-Studio", headers=()):
 def node_text(body):
     raw=body.decode("utf-8-sig").strip()
     if "://" in raw or "proxies:" in raw:return raw
-    try:return base64.b64decode(raw+"="*(-len(raw)%4),altchars=b"-_",validate=True).decode()
+    compact="".join(raw.split())
+    try:return base64.b64decode(compact+"="*(-len(compact)%4),altchars=b"-_",validate=True).decode()
     except (ValueError,UnicodeError):raise ValueError("无法解析订阅编码") from None

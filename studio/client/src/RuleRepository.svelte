@@ -1,4 +1,6 @@
 <script lang="ts">
+ import SortList from './SortList.svelte'
+ import PayloadOrder from './PayloadOrder.svelte'
  import {onMount} from 'svelte'
  import {api,type State} from './net'
  let {workspace,target,refresh,notify}:{workspace:State,target:string,refresh:()=>Promise<void>,notify:(v:string)=>void}=$props()
@@ -26,11 +28,13 @@
 <section class="panel repo-panel" aria-label="GitHub 规则仓库">
  <div class="sectionhead"><div><h2>仓库规则集</h2><small>astralwaveorg/magic-sets · main/rule</small></div><div class="actions"><a class="button" href="https://github.com/astralwaveorg/magic-sets/tree/main/rule" target="_blank" rel="noreferrer">在 GitHub 查看</a><button disabled={busy} onclick={()=>run(list)}>刷新目录</button><button disabled={busy} onclick={create}>新建文件</button></div></div>
  {#if issue}<p class="error" role="alert">{issue}</p>{/if}
+ {#if ['admin','editor'].includes(workspace.role)}<SortList kind="repo-files" label="调整文件顺序" hint="整理此面板的文件目录。新文件排在末尾，GitHub 文件和订阅规则不受影响。" refresh={list} {notify}/>{/if}
  <div class="repo-grid"><div class="file-list" aria-label="仓库文件">{#each files as n}<button disabled={busy} class:chosen={!adding&&name===n} onclick={()=>{if(discard())run(()=>read(n))}}>{n}</button>{/each}{#if !files.length}<small>{busy?'正在读取文件…':'没有可显示的文件。'}</small>{/if}</div>
  {#if original}<div class="repo-editor">
  <label>文件名<input readonly={!adding} disabled={busy} bind:value={name} oninput={()=>review=null} placeholder="文件名.yaml"></label>
  {#if !adding}<small>GitHub {original.sha.slice(0,9)} · {bound?.repo_sha?'草稿来源 '+bound.repo_sha.slice(0,9):bound?'已有本地快照，未记录 GitHub 版本':'尚未绑定到面板'}</small>{/if}
  <label>规则正文<textarea rows="9" spellcheck="false" disabled={busy} bind:value={body} oninput={()=>{review=null;confirmApply=false}}></textarea></label>
+ {#if ['admin','editor'].includes(workspace.role)}{#key original}<PayloadOrder content={body} change={v=>{body=v;review=null;confirmApply=false}}/>{/key}{/if}
  <div class="actions"><button disabled={busy||!dirty} onclick={()=>run(async()=>{review=await api('rule-repo/review',payload())})}>预览提交差异</button>
  {#if !adding}<button disabled={busy} onclick={()=>run(async()=>{history=await api('rule-repo/history?name='+encodeURIComponent(name))})}>提交历史</button><a class="button" href={'https://github.com/astralwaveorg/magic-sets/commits/main/rule/'+encodeURIComponent(name)} target="_blank" rel="noreferrer">GitHub 记录</a><button disabled={busy||dirty} onclick={()=>confirmApply=!confirmApply}>应用到草稿</button>{/if}</div>
  {#if review}<div class="review-block"><h3>待提交到 main</h3><pre>{review.diff}</pre>{#if review.truncated}<p>仅显示前 600 行差异。</p>{/if}

@@ -268,7 +268,7 @@ def preview(tid:str,network:str="default",user=Depends(actor)):
 def refresh_source(body:dict,user=Depends(actor)):
     from .sync import refresh
     if body["kind"] not in ("source","resource"):raise ValueError("未知来源类型")
-    return refresh(body["kind"],body["key"],user)
+    return refresh(body["kind"],body["key"],user,manual=True)
 
 @app.get("/api/checks")
 def checks(user=Depends(actor)):
@@ -360,7 +360,10 @@ from . import rule_repo as rr
 
 @app.get("/api/rule-repo")
 def repo_list(user=Depends(actor)):
-    return rr.catalog()
+    from .ordering import displayed
+    result=rr.catalog()
+    with s.tx() as c:result["files"]=displayed(c,"repo-files",dict.fromkeys(sorted(result["files"])))
+    return result
 
 @app.get("/api/rule-repo/file")
 def repo_file(name:str,user=Depends(actor)):
@@ -415,16 +418,23 @@ def grant_role(body:dict,user=Depends(actor)):
     return {"ok":True}
 
 
+@app.post("/api/payload-order")
+def payload_order(body:dict,user=Depends(actor)):
+    from .payload_order import arrange
+    return arrange(body)
+
 @app.get("/api/ordering")
 def order_items(kind:str,template:str="",profile:str="",engine:str="",user=Depends(actor)):
     from .ordering import view
+    files=rr.catalog()["files"] if kind=="repo-files" else ()
     with s.tx() as c:
-        rev,w=s.workspace(c);return view(c,w,rev,kind,template,profile,engine)
+        rev,w=s.workspace(c);return view(c,w,rev,kind,template,profile,engine,files)
 
 @app.post("/api/ordering")
 def save_order(body:dict,user=Depends(actor)):
     from .ordering import save
-    with s.tx(True) as c:save(c,user,body)
+    files=rr.catalog()["files"] if body.get("kind")=="repo-files" else ()
+    with s.tx(True) as c:save(c,user,body,files)
     return {"ok":True}
 
 @app.get("/api/inventory/refs")

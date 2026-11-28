@@ -151,6 +151,13 @@ def test_pinned_native_is_specific_to_carrier_and_tracks_original_release(db,mon
             for net,entry in entries().items():
                 assert entry["retained_from"]==before and entry["config"]==initial[net]["config"]
 
+        # Old Apple files that still list a removed airport must never be reissued.
+        _,w=s.workspace(c);w["source_removals"]={tid:[{"through":before,"names":["first"]}]}
+        c.execute("UPDATE draft SET body=?",(s.encode_workspace(w),))
+        c.execute("SAVEPOINT rejected")
+        with pytest.raises(ValueError,match="已删除来源"):cc.publish(c,"owner",rev,force=True)
+        c.execute("ROLLBACK TO rejected");c.execute("RELEASE rejected")
+
 def test_alias_generates_same_host_links_and_rejects_cross_origin(db,monkeypatch):
     origin="https://alternate.example:8443"
     monkeypatch.setitem(api.ORIGINS,"alternate.example:8443",origin)
@@ -189,3 +196,107 @@ def test_ordering_protects_final_group_members_and_source_sync(db):
         assert cfg["proxy-groups"][0]["proxies"][-2:]==["first","second"]
         assert [n["name"] for n in cfg["proxies"]]==["second","first"]
         assert cfg["rules"][:2]==["DOMAIN,b.example,REJECT","DOMAIN,a.example,DIRECT"]
+
+
+def test_remote_reference_order_changes_compiled_priority_only_in_its_template(db):
+    from studio import ordering
+    tid="platform-ios-stash"
+    with s.tx(True) as c:
+        rev,w=s.workspace(c);t=w["templates"][tid]
+        for name in ("alpha","beta"):
+            rev=service.edit(c,"owner",rev,"resource_bind",{"template":tid,"name":name,"behavior":"domain","format":"yaml","content":"payload: [example.org]"})
+        rules=["RULE-SET,alpha,DIRECT","DOMAIN,keep.example,DIRECT","RULE-SET,beta,REJECT"]
+        rev=service.edit(c,"owner",rev,"rule_batch",{"templates":[tid],"lines":rules})
+        _,w=s.workspace(c);t=w["templates"][tid]
+        untouched={k:v["order"][:] for k,v in w["templates"].items() if k!=tid}
+        before=cc.compile_template(w,t)[0]["rules"]
+        selected=ordering.view(c,w,rev,"rule-refs",template=tid)
+        ids=[i for i,_ in selected["items"]]
+        assert [v for _,v in selected["items"]]==rules[::2]
+        args=dict(kind="rule-refs",template=tid,order=ids[::-1],stamp=selected["stamp"])
+        ordering.save(c,"owner",args)
+        with pytest.raises(ValueError,match="已更新"):ordering.save(c,"owner",args)
+        _,w=s.workspace(c);after=cc.compile_template(w,w["templates"][tid])[0]["rules"]
+        assert after==[rules[2] if line==rules[0] else rules[0] if line==rules[2] else line for line in before]
+        assert after[-1].startswith("MATCH,") and untouched=={k:v["order"] for k,v in w["templates"].items() if k!=tid}
+
+
+def test_repository_catalog_order_survives_changes_without_a_publication(db,monkeypatch):
+    names=["c.yaml","b.yaml","a.yaml"]
+    monkeypatch.setattr(api.rr,"catalog",lambda:{"files":names.copy()})
+    headers={"Origin":api.ORIGIN,"X-Studio":"1"}
+    with TestClient(api.app,base_url=api.ORIGIN,headers=headers) as h:
+        h.post("/api/login",json={"username":"owner","password":db}).raise_for_status()
+        def listing():return h.get("/api/rule-repo").json()["files"]
+        def view():return h.get("/api/ordering",params={"kind":"repo-files"}).json()
+        def save(info,order):return h.post("/api/ordering",json={"kind":"repo-files","order":order,"stamp":info["stamp"]})
+        before=h.get("/api/state").json();v=view()
+        assert listing()==sorted(names)
+        save(v,names).raise_for_status()
+        assert listing()==names
+        assert save(v,names).is_error
+        v=view();names.pop(1);names.append("d.yaml")
+        assert save(v,["c.yaml","b.yaml","a.yaml"]).is_error
+        assert listing()==["c.yaml","a.yaml","d.yaml"]
+        after=h.get("/api/state").json()
+        assert (before["revision"],before["live"])==(after["revision"],after["live"])
+
+
+def test_manual_source_refresh_replaces_valid_shrink_and_preserves_data_on_failure(db,monkeypatch):
+    from studio import sync
+    with s.tx(True) as c:
+        service.edit(c,"owner",1,"source_save",{"name":"provider","url":"https://example.org/list","group":"默认出口","scope":"policy","template":"platform-windows-mihomo"})
+        key=next(iter(s.workspace(c)[1]["sources"]))
+    def raw(names):return cc.dump({"proxies":[sample_node(name) for name in names]}).encode()
+    content=raw([str(i) for i in range(25)]);monkeypatch.setattr(sync.fetch,"get",lambda *a:content)
+    assert sync.refresh("source",key,"owner",manual=True)["nodes"]==25
+    content=raw(["4","7"])
+    with pytest.raises(ValueError,match="三分之一"):sync.refresh("source",key,"自动刷新")
+    assert sync.refresh("source",key,"owner",manual=True)["nodes"]==2
+    with s.tx() as c:
+        rev,w=s.workspace(c)
+        assert not service.summary(c)["sources"][0]["issue"]
+        for t in w["templates"].values():
+            assert [n["name"] for n in t["base"]["proxies"]]==["provider / 4","provider / 7"]
+    content=b'proxies: []'
+    with pytest.raises(ValueError,match="解析"):sync.refresh("source",key,"owner",manual=True)
+    with s.tx() as c:
+        assert (rev,w)==s.workspace(c)
+        assert "解析" in service.summary(c)["sources"][0]["issue"]
+
+
+def test_source_delete_cleans_pool_and_queues_other_sources_independently(db,monkeypatch):
+    from studio import sync
+    with s.tx(True) as c:
+        rev=1
+        for name in ("alpha","bravo","charlie"):
+            rev=service.edit(c,"owner",rev,"source_save",{"name":name,"url":"https://example.org/"+name,"group":"默认出口","scope":"policy","template":"platform-windows-mihomo"})
+        keys={v["name"]:k for k,v in s.workspace(c)[1]["sources"].items()}
+    payload=cc.dump({"proxies":[sample_node("stable")]}).encode()
+    monkeypatch.setattr(sync.fetch,"get",lambda *a:payload)
+    for k in keys.values():sync.refresh("source",k,"owner",manual=True)
+    with s.tx(True) as c:
+        rev,w=s.workspace(c);tid="platform-windows-mihomo"
+        rev=service.edit(c,"owner",rev,"rule_batch",{"templates":[tid],"lines":["DOMAIN,keep.example,alpha / stable"]})
+    with pytest.raises(ValueError,match="规则直接指向"):
+        with s.tx(True) as c:service.edit(c,"owner",rev,"source_remove",{"id":keys["alpha"]})
+    with s.tx(True) as c:
+        assert not c.execute("SELECT * FROM source_refresh_queue").fetchall()
+        rev=service.edit(c,"owner",rev,"source_remove",{"id":keys["bravo"]})
+        assert {x[0] for x in c.execute("SELECT id FROM source_refresh_queue")}=={keys["alpha"],keys["charlie"]}
+        _,w=s.workspace(c)
+        assert keys["bravo"] not in w["sources"] and not c.execute("SELECT 1 FROM checks WHERE key=?",(keys["bravo"],)).fetchone()
+        for t in w["templates"].values():
+            assert set(n["name"] for n in t["base"]["proxies"])=={"alpha / stable","charlie / stable"}
+            assert all("bravo / stable" not in g.get("proxies",[]) for g in t["base"]["proxy-groups"])
+    def upstream(url,*args):
+        if url.endswith("charlie"):raise ValueError("来源返回 HTTP 403")
+        return cc.dump({"proxies":[sample_node("stable"),sample_node("new")]}).encode()
+    monkeypatch.setattr(sync.fetch,"get",upstream)
+    sync.due();sync.due()
+    with s.tx() as c:
+        assert not c.execute("SELECT * FROM source_refresh_queue").fetchall()
+        items={v["name"]:v for v in service.summary(c)["sources"]}
+        assert "403" in items["charlie"]["issue"] and items["charlie"]["snapshot_count"]==1
+        assert not items["alpha"]["issue"] and items["alpha"]["snapshot_count"]==2
+        assert c.execute("SELECT release FROM live").fetchone()[0]==1

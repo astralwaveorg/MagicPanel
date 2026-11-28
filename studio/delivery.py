@@ -17,19 +17,26 @@ def portable(c,entry,engine,router=False):
         verify(c,cfg,cc.dump(cfg))
     return {**entry,"yaml_revision":2,"config":s.put_blob(c,cc.dump(cfg).encode())}
 
-def prepare(c,rid,cat):
+def prepare(c,rid,cat,removed=None):
     profiles=copy.deepcopy(cat["profiles"]);targets={};cache={}
     prior=c.execute("SELECT a.release,a.body FROM client_catalogs a JOIN live l ON l.release=a.release").fetchone() if os.getenv("STUDIO_NATIVE_LAST_GOOD")=="1" else None
     previous=json.loads(s.unseal(prior[1])) if prior else {}
     verified=set()
-    def retained(pid,eng,net):
+    def retained(pid,eng,net,base_tid):
         prof=previous.get("deliveryProfiles",{}).get(pid,{})
         old_tid=prof.get("adapters",{}).get(eng)
         entry=previous.get("targets",{}).get(old_tid,{}).get(net,{})
         if entry.get("format")!="conf" or entry.get("error") or not entry.get("nodes"):return None
         for blob in [entry["config"],*entry["resources"]]:
             if blob not in verified:s.read_blob(c,blob);verified.add(blob)
-        return {**entry,"retained_from":entry.get("retained_from",prior[0])}
+        content_release=entry.get("retained_from",prior[0])
+        retired={v for mark in (removed or {}).get(base_tid,[]) if content_release<=mark["through"] for v in mark["names"]}
+        if retired:
+            text=s.read_blob(c,entry["config"]).decode()
+            _,sep,rest=text.partition("\n[Proxy]\n")
+            if not sep or retired.intersection(line.partition(" = ")[0] for line in rest.split("\n[",1)[0].splitlines()):
+                raise ValueError("旧版客户端配置仍含已删除来源的节点，请先完成客户端适配再发布")
+        return {**entry,"retained_from":content_release}
 
     from .dialects import normalize
     from .corecheck import verify
@@ -66,7 +73,7 @@ def prepare(c,rid,cat):
                 if k not in cache:
                     try:cache[k]=portable(c,ent,eng) if eng=="mihomo" else apple.build(c,apply(cc.load(s.read_blob(c,ent["config"])),mapping),eng,extra,p["platform"])
                     except (ValueError,KeyError,TypeError) as e:
-                        old=retained(pid,eng,net) if isinstance(e,apple.UnrepresentableNode) else None
+                        old=retained(pid,eng,net,tid) if isinstance(e,apple.UnrepresentableNode) else None
                         if old:
                             targets[aid][net]=old
                             continue

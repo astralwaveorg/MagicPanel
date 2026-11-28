@@ -13,9 +13,10 @@
  import Sheet from './Sheet.svelte'
  import Operations from './Operations.svelte'
  import NativeNodes from './NativeNodes.svelte'
- let s=$state<State|null>(null), d=$state<Detail|null>(null),page=$state('home'),asset=$state('规则条目'),pid=$state(''),tid=$state(''),net=$state('default'),query=$state(''),msg=$state(''),err=$state(''),busy=$state(false),ready=$state(false),form=$state<Form|null>(null)
+ const ruleTabs=['客户端规则','远程规则','规则条目','仓库规则集']
+ let s=$state<State|null>(null), d=$state<Detail|null>(null),page=$state('home'),asset=$state(ruleTabs[0]),pid=$state(''),tid=$state(''),net=$state('default'),query=$state(''),msg=$state(''),err=$state(''),busy=$state(false),ready=$state(false),form=$state<Form|null>(null)
  let selGroup=$state(''), serial=0;let timer:ReturnType<typeof setTimeout>
- const pages=[['home','订阅'],['converter','订阅转换'],['templates','平台模板'],['networks','线路方案'],['rules','自维护规则'],['nodes','节点与来源'],['release','发布记录'],['system','运行状态']]
+ const pages=[['home','订阅'],['converter','订阅转换'],['templates','平台模板'],['networks','线路方案'],['rules','规则管理'],['nodes','节点来源'],['release','发布记录'],['system','运行状态']]
  let expandedNav=$state(false)
  const primaryTabs=['home','rules','nodes','release']
  let theme=$state(document.documentElement.dataset.theme||'dark'),subInitial=$state('')
@@ -24,8 +25,8 @@
  const orderProfiles=(x:State)=>entries(x.profiles).sort((a,b)=>(osOrder.includes(a[1].platform)?osOrder.indexOf(a[1].platform):99)-(osOrder.includes(b[1].platform)?osOrder.indexOf(b[1].platform):99))
  let profile=$derived(s?.profiles[pid]),network=$derived(s?.networks[net]),dirty=$derived(s?.revision!==s?.live.revision)
  const notify=(v:string)=>{msg=v;clearTimeout(timer);timer=setTimeout(()=>msg='',4800)}
- function route(v:string){expandedNav=false;if(s?.role&&s.role!=='admin'&&['devices','home','converter'].includes(v))v='system';if(v==='rules'&& !['规则条目','客户端规则','仓库规则集','规则资源'].includes(asset))asset='规则条目';if(v==='nodes'&&!['节点','订阅来源','客户端适配'].includes(asset))asset='节点';if(v==='devices'){subInitial=pid;v='home'}else subInitial='';page=v;query='';err='';location.hash=v;window.scrollTo(0,0)}
- function readhash(){expandedNav=false;const h=location.hash.slice(1)||(location.pathname==='/tools/converter'?'converter':'home');if(h==='library'){page='rules';asset='规则条目';return}if(h==='nodes'&&!['节点','订阅来源','客户端适配'].includes(asset))asset='节点';if(h==='rules'&&!['规则条目','客户端规则','仓库规则集','规则资源'].includes(asset))asset='规则条目';page=h==='devices'?'home':pages.some(([k])=>k===h)||h==='platform'?h:'home'}
+ function route(v:string){expandedNav=false;if(s?.role&&s.role!=='admin'&&['devices','home','converter'].includes(v))v='system';if(v==='rules'&&(page!=='rules'||!ruleTabs.includes(asset)))asset=ruleTabs[0];if(v==='nodes'&&!['节点','订阅来源','客户端适配'].includes(asset))asset='节点';if(v==='devices'){subInitial=pid;v='home'}else subInitial='';page=v;query='';err='';location.hash=v;window.scrollTo(0,0)}
+ function readhash(){expandedNav=false;const h=location.hash.slice(1)||(location.pathname==='/tools/converter'?'converter':'home');if(h==='library'){page='rules';asset=ruleTabs[0];return}if(h==='nodes'&&!['节点','订阅来源','客户端适配'].includes(asset))asset='节点';if(h==='rules'&&(page!=='rules'||!ruleTabs.includes(asset)))asset=ruleTabs[0];page=h==='devices'?'home':pages.some(([k])=>k===h)||h==='platform'?h:'home'}
  async function reload(){const x=await api<State>('state');s=x;if(x.role!=='admin'&&['home','converter'].includes(page))route('system');if(!x.profiles[pid])pid=orderProfiles(x)[0]?.[0]||'';if(!x.networks[net])net='default';await detail()}
  async function detail(){if(!s||!pid)return;const a=s.profiles[pid].adapters;tid=Object.values(a).includes(tid)?tid:Object.values(a)[0];const i=++serial;try{let result=await api<Detail>('templates/'+tid+'?network='+encodeURIComponent(net));if(i===serial){d=result;if(!result.groups.some(g=>g.name===selGroup))selGroup=result.groups[0]?.name||''}}catch(e){if(i===serial){d=null;err=(e as Error).message}}}
  async function choose(id:string){pid=id;tid='';await detail();route('platform')}
@@ -37,14 +38,21 @@
  async function go(action:string,id=''){if(!s||!d||busy)return;if(!allowed(action)){err='当前角色无权执行此操作';return}err='';busy=true;try{await act(action,id,{s,d,profile:pid,target:tid,network:net,open:f=>form=f,refresh:reload,notify})}catch(e){err=(e as Error).message}finally{busy=false}}
  async function signin(e:SubmitEvent){e.preventDefault();err='';busy=true;try{await api('login',Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement)));await reload()}catch(x){err=(x as Error).message}finally{busy=false}}
  onMount(()=>{readhash();window.addEventListener('hashchange',readhash);reload().catch(e=>{if(e.message!=='请登录')err=e.message}).finally(()=>ready=true);return()=>window.removeEventListener('hashchange',readhash)})
+ $effect(()=>{
+  if(page!=='nodes'||asset!=='订阅来源'||!s?.sources.some(x=>x.pending))return
+  let reading=false,active=true
+  const poll=setInterval(async()=>{if(reading||!active||busy||form)return;reading=true
+   try{const next=await api<State>('state');if(active){s=next;if(!next.sources.some(x=>x.pending))await detail()}}catch{/* A later poll retries. */}finally{reading=false}},5000)
+  return()=>{active=false;clearInterval(poll)}
+ })
  async function logout(){await api('logout',{});s=null;d=null;form=null}
 </script>
 <svelte:window onkeydown={e=>{if(e.key==='Escape')expandedNav=false}}/>
 <svelte:head><title>MagicPanel Studio · 分流工作室</title></svelte:head>
-{#snippet contextPicker()}
+{#snippet contextPicker(showNetwork=true)}
  <div class="filters"><label>平台模板<select aria-label="平台模板" bind:value={pid} onchange={()=>{tid='';detail()}}>{#each orderProfiles(s!) as [id,x]}<option value={id}>{x.name}</option>{/each}</select></label>
  {#if profile}<label>基础格式<select aria-label="基础格式" bind:value={tid} onchange={detail}>{#each entries(profile.adapters) as [eng,id]}<option value={id}>{engineNames[eng]||eng}</option>{/each}</select></label>{/if}
- <label>线路方案<select aria-label="线路方案" bind:value={net} onchange={detail}>{#each entries(s!.networks) as [id,n]}<option value={id}>{n.name}</option>{/each}</select></label></div>
+ {#if showNetwork}<label>线路方案<select aria-label="线路方案" bind:value={net} onchange={detail}>{#each entries(s!.networks) as [id,n]}<option value={id}>{n.name}</option>{/each}</select></label>{/if}</div>
 {/snippet}
 {#snippet themeButton()}<button class="theme-button" aria-label={theme==='dark'?'切换浅色模式':'切换暗色模式'} title={theme==='dark'?'切换浅色模式':'切换暗色模式'} onclick={switchTheme}><Icon name={theme==='dark'?'sun':'moon'} size={18}/></button>{/snippet}
 {#snippet brand()}<span class="brandmark"><svg viewBox="0 0 30 30" aria-hidden="true"><path d="m4 20 7-12 4 7 4-7 7 12M10 20l5-8 5 8" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round"/></svg></span><b>MagicPanel</b><span class="brand-sub">Studio</span>{/snippet}
@@ -80,18 +88,20 @@
  <label>业务策略组<select aria-label="业务策略组" bind:value={selGroup}>{#each d.groups as g}<option value={g.name}>{g.name}</option>{/each}</select></label>
  <p class="route-preview">{(d.groups.find(x=>x.name===selGroup)?.proxies||[]).slice(0,8).join(' → ')||'候选节点由订阅来源提供'}</p><button class="solid" disabled={!allowed('network-group')} onclick={()=>go('network-group',selGroup)}>调整优先顺序</button></div>
  {:else if (page==='rules'||page==='nodes')&&d}
- <div class="title"><div><h1>{page==='rules'?'自维护规则':'节点与来源'}</h1><p>{page==='rules'?'直接维护分流条目，或从仓库选取规则集。':'管理节点、检查客户端适配，或更新订阅来源。'}</p></div><button disabled={!allowed('ai')} onclick={()=>go('ai')}><Icon name="spark" size={16}/> 配置助手</button></div>
- <div class="tabs">{#each (page==='rules'?['规则条目','仓库规则集','规则资源','客户端规则']:['节点','订阅来源','客户端适配']) as x}<button class:chosen={asset===x} onclick={()=>{asset=x;query=''}}>{x}</button>{/each}</div>
+ <div class="title"><div><h1>{page==='rules'?'规则管理':'节点来源'}</h1><p>{page==='rules'?'查看客户端生效的规则，调整匹配顺序，或维护规则集。':'管理节点、检查客户端适配，或更新订阅来源。'}</p></div><button disabled={!allowed('ai')} onclick={()=>go('ai')}><Icon name="spark" size={16}/> 配置助手</button></div>
+ <div class="tabs">{#each (page==='rules'?ruleTabs:['节点','订阅来源','客户端适配']) as x}<button class:chosen={asset===x} aria-pressed={asset===x} onclick={()=>{asset=x;query=''}}>{x}</button>{/each}</div>
  {#if asset==='客户端规则'}<ClientRules workspace={s} start={pid} refresh={reload} {notify}/>
  {:else if asset==='客户端适配'}<NativeNodes workspace={s} refresh={reload} {notify}/>
  {:else if asset==='仓库规则集'}{@render contextPicker()}<RuleRepository workspace={s} target={tid} refresh={reload} {notify}/>
- {:else}{#if !['规则资源','订阅来源'].includes(asset)}{@render contextPicker()}{/if}
- <div class="searchline"><input aria-label="搜索" placeholder={'搜索'+asset} bind:value={query}><button class="solid" onclick={()=>go(({'规则条目':'rules-add','节点':'add-node','订阅来源':'source','规则资源':'resource-new'} as Record<string,string>)[asset])}>＋ 添加{asset}</button></div>
- {#if ['admin','editor'].includes(s.role)}{#key asset+tid+net}<SortList kind={({规则条目:'rules',节点:'nodes',订阅来源:'sources',规则资源:'resources'} as Record<string,string>)[asset]} template={['规则条目','节点'].includes(asset)?tid:''} refresh={reload} {notify} hint={asset==='规则条目'?'调整当前基础模板的匹配顺序。运营商线路的置顶和省略规则仍然优先；兜底固定在末尾。':asset==='节点'?'调整当前基础模板中的节点顺序。策略组的首选出口保持不变。':'只调整管理页面的显示顺序，不改变分流或刷新优先级。'}/>{/key}{/if}
- {#if asset==='规则条目'}<div class="actions"><button disabled={!allowed('rules-batch')} onclick={()=>go('rules-batch')}>批量导入</button><button disabled={!allowed('rules-export')} onclick={()=>go('rules-export')}>导出当前规则</button><button disabled={!allowed('rules-conflicts')} onclick={()=>go('rules-conflicts')}>检查规则冲突</button></div>{/if}
+ {:else}{#if asset!=='订阅来源'}{@render contextPicker(asset!=='远程规则')}{/if}
+ {#if asset==='远程规则'}<p class="intro">这里列出网址、仓库和本地快照提供的规则集。匹配顺序按基础模板单独保存。</p>{/if}
+ <div class="searchline"><input aria-label="搜索" placeholder={'搜索'+asset} bind:value={query}><button class="solid" onclick={()=>go(({'规则条目':'rules-add','节点':'add-node','订阅来源':'source','远程规则':'resource-new'} as Record<string,string>)[asset])}>＋ 添加{asset}</button></div>
+ <div class="rule-toolbar" role="group" aria-label="列表操作">
+ {#if ['admin','editor'].includes(s.role)}{#key asset+tid+net}<SortList kind={({规则条目:'rules',节点:'nodes',订阅来源:'sources',远程规则:'resources'} as Record<string,string>)[asset]} label={asset==='远程规则'?'调整列表顺序':'手动排序'} template={['规则条目','节点'].includes(asset)?tid:''} refresh={reload} {notify} hint={asset==='规则条目'?'调整当前基础模板的匹配顺序。运营商线路的置顶和省略规则仍然优先；兜底固定在末尾。':asset==='节点'?'调整当前基础模板中的节点顺序。策略组的首选出口保持不变。':'调整列表的显示顺序。匹配优先级和刷新设置保持不变。'}/>{#if asset==='远程规则'}<SortList kind="rule-refs" template={tid} label="调整引用顺序" hint="只移动此基础模板的 RULE-SET 引用。其他规则保持原位，线路的置顶和省略设置仍然有效。发布后客户端按新顺序匹配。" refresh={reload} {notify}/>{/if}{/key}{/if}
+ {#if asset==='规则条目'}<button disabled={!allowed('rules-batch')} onclick={()=>go('rules-batch')}>批量导入</button><button disabled={!allowed('rules-export')} onclick={()=>go('rules-export')}>导出当前规则</button><button disabled={!allowed('rules-conflicts')} onclick={()=>go('rules-conflicts')}>检查规则冲突</button>{/if}</div>
  <div class="list">{#if asset==='规则条目'}{#each d.order.map((k,i)=>({k,i,v:d!.resolved_rules?.[k]||s!.rules[k]})).filter(x=>x.v?.toLowerCase().includes(query.toLowerCase())) as x}<article><span class="num">{x.i+1}</span><div><b class="code">{x.v}</b>{#if s.rule_state?.[x.k]?.disabled}<small>已停用</small>{/if}</div><div class="rowbtn"><button disabled={!allowed('rule-refs')} onclick={()=>go('rule-refs',x.k)}>引用</button><button disabled={!allowed('rule-edit')} onclick={()=>go('rule-edit',x.k)}>编辑</button>{#if !/^(MATCH|FINAL),/.test(x.v)}<button disabled={!allowed('rule-toggle')} onclick={()=>go('rule-toggle',x.k)}>{s.rule_state?.[x.k]?.disabled?'启用':'停用'}</button>{/if}<button disabled={!allowed('rule-del')} onclick={()=>go('rule-del',x.k)}>删除</button></div></article>{:else}<p class="empty">没有符合条件的规则。</p>{/each}
  {:else if asset==='节点'}{#each d.nodes.filter(x=>x.name.includes(query)) as x}<article><div><b>{x.alias||x.name}</b><small>{x.type} · {x.source||'手动维护'}{x.disabled?' · 已停用':''}</small></div><div class="rowbtn"><button disabled={!allowed('node-refs')} onclick={()=>go('node-refs',x.id)}>引用</button>{#if !x.source}<button disabled={!allowed('node-edit')} onclick={()=>go('node-edit',x.id)}>编辑</button><button disabled={!allowed('node-delete')} onclick={()=>go('node-delete',x.id)}>删除</button>{:else}<button disabled={!allowed('node-alias')} onclick={()=>go('node-alias',x.id)}>别名</button>{/if}<button disabled={!allowed('node-toggle')} onclick={()=>go('node-toggle',x.id)}>{x.disabled?'启用':'停用'}</button></div></article>{:else}<p class="empty">此模板没有匹配的节点。可导入节点链接或节点 YAML。</p>{/each}
- {:else if asset==='订阅来源'}{#each s.sources.filter(x=>x.name.includes(query)) as x}<article><div><b>{x.name}</b><small>{x.managed?'自动刷新':'固定快照'} · {x.snapshot_count||0} 个节点{x.checked?' · 上次检查 '+new Date(x.checked*1000).toLocaleString():''}</small>{#if x.issue}<small class="error">{x.issue}</small>{/if}</div><div class="rowbtn"><button disabled={!allowed('source')} onclick={()=>go('source',x.id)}>设置</button><button disabled={!allowed('source-refresh')} onclick={()=>go('source-refresh',x.id)}>刷新</button><button disabled={!allowed('source-detach')} onclick={()=>go('source-detach',x.id)}>解除绑定</button></div></article>{:else}<p class="empty">尚无匹配的来源。添加订阅后可手动或定时刷新。</p>{/each}
+ {:else if asset==='订阅来源'}{#each s.sources.filter(x=>x.name.includes(query)) as x}<article><div><b>{x.name}</b><small>{x.managed?'自动刷新':'手动刷新'} · {x.snapshot_count||0} 个节点{x.checked?' · 上次检查 '+new Date(x.checked*1000).toLocaleString():''}</small>{#if x.pending}<small>等待刷新</small>{/if}{#if x.issue}<small class="error">{x.issue}</small>{/if}</div><div class="rowbtn"><button disabled={!allowed('source')} onclick={()=>go('source',x.id)}>设置</button><button disabled={busy||!allowed('source-refresh')} onclick={()=>go('source-refresh',x.id)}>立即刷新</button><button disabled={!allowed('source-detach')} onclick={()=>go('source-detach',x.id)}>解除绑定</button><button disabled={busy||!allowed('source-remove')} onclick={()=>go('source-remove',x.id)}>删除来源</button></div></article>{:else}<p class="empty">尚无匹配的来源。添加订阅后可手动或定时刷新。</p>{/each}
  {:else}{#each s.resources.filter(x=>x.name.includes(query)) as x}<article><div><b>{x.name}</b><small>{x.format} · {x.behavior}</small></div><div class="rowbtn">{#if x.kind==='repo'}<button onclick={()=>asset='仓库规则集'}>管理仓库</button>{:else}{#if x.format==='yaml'}<button disabled={!allowed('resource-edit')} onclick={()=>go('resource-edit',x.name)}>编辑</button>{/if}<button disabled={!allowed('resource-new')} onclick={()=>go('resource-new',x.name)}>设置</button>{#if x.remote}<button disabled={!allowed('resource-refresh')} onclick={()=>go('resource-refresh',x.name)}>刷新</button>{/if}{/if}<button disabled={!allowed('resource-delete')} onclick={()=>go('resource-delete',x.name)}>删除</button></div></article>{/each}{/if}</div>{/if}
  {:else if page==='system'}<Operations workspace={s} {notify} refresh={reload}/>
  {:else if page==='release'}

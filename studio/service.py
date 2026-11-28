@@ -16,6 +16,7 @@ def summary(c):
     rev,w=s.workspace(c)
     live=c.execute("SELECT r.id,r.revision FROM releases r JOIN live l ON r.id=l.release").fetchone()
     from .ordering import displayed
+    pending={r[0] for r in c.execute("SELECT id FROM source_refresh_queue")}
     checks={r["key"]:r for r in c.execute("SELECT key,at,error FROM checks WHERE kind='source'")}
     return dict(revision=rev,live=dict(live) if live else None,origin=w.get("origin_build"),
         networks=w["networks"],profiles=w.get("profiles",{}),policies=w["policies"],pool_count=len({n["name"] for t in w["templates"].values() for n in t["base"].get("proxies",[])}),
@@ -23,7 +24,7 @@ def summary(c):
                         nodes=len(t["base"].get("proxies",[])),groups=[g["name"] for g in t["base"].get("proxy-groups",[])]) for k,t in w["templates"].items()],
         devices=[dict(id=k,**d) for k,d in w["devices"].items()],
         rule_state=w.get("rule_state",{}),rules=w["rules"],resources=[{"name":k,"format":r["format"],"behavior":r["behavior"],"kind":r.get("kind","inline"),"repo_sha":r.get("repo_sha"),"managed":bool(r.get("managed")),"remote":bool(r.get("url"))} for k in displayed(c,"resources",w["resources"]) for r in [w["resources"][k]]],
-        sources=[{"id":k,**{x:v.get(x) for x in ("name","managed","snapshot_count","interval","template","group","scope")}, "checked":checks[k]["at"] if k in checks else None,"issue":checks[k]["error"] if k in checks else ""} for k in displayed(c,"sources",w["sources"]) for v in [w["sources"][k]]],
+        sources=[{"id":k,"pending":k in pending,**{x:v.get(x) for x in ("name","managed","snapshot_count","interval","template","group","scope")}, "checked":checks[k]["at"] if k in checks else None,"issue":checks[k]["error"] if k in checks else ""} for k in displayed(c,"sources",w["sources"]) for v in [w["sources"][k]]],
         releases=[dict(r) for r in c.execute("SELECT id,revision,at,actor,EXISTS(SELECT 1 FROM catalogs WHERE catalogs.release=releases.id) AS unified FROM releases ORDER BY id DESC LIMIT 30")],
         auto=dict(c.execute("SELECT enabled,error FROM automation").fetchone()))
 
@@ -253,11 +254,16 @@ def edit(c,actor,rev,op,p):
         base=templates[profile["adapters"].get("stash") or profile["adapters"]["mihomo"]]
         names={"DIRECT","REJECT",*(g["name"] for g in base["base"]["proxy-groups"])}
         profile.setdefault("native_rules",{})[engine]=rule_view.native_lines(p["content"],engine,names)
+    elif op=="source_remove":
+        from .source_nodes import remove
+        remove(c,w,p["id"])
     elif op=="source_detach":
         src=w["sources"].get(p["id"])
         if not src:raise ValueError("来源不存在")
         # Keep its last nodes as independent records and preserve all references.
         del w["sources"][p["id"]]
+        c.execute("DELETE FROM checks WHERE kind='source' AND key=?",(p["id"],))
+        c.execute("DELETE FROM source_refresh_queue WHERE id=?",(p["id"],))
     elif op=="resource_remove":
         name=p["name"]
         if name not in w["resources"]:raise ValueError("规则资源不存在")
@@ -271,13 +277,13 @@ def edit(c,actor,rev,op,p):
         data=cc.load(text)
         if not isinstance(data,dict) or not isinstance(data.get("payload"),list) or not all(isinstance(x,str) for x in data["payload"]): raise ValueError("资源须包含 payload 字符串列表")
         oldres=w["resources"].get(name)
-        if oldres and oldres.get("kind")=="repo":raise ValueError("仓库规则请在「自维护规则 → 仓库规则集」中编辑，再应用到草稿")
+        if oldres and oldres.get("kind")=="repo":raise ValueError("仓库规则请在「规则管理 → 仓库规则集」中编辑，再应用到草稿")
         if not oldres or oldres["format"]!="yaml": raise ValueError("仅支持编辑已有 YAML 规则资源")
         key=s.put_blob(c,text.encode())
         for tt in templates.values():
             entry=tt["base"].get("rule-providers",{}).get(name)
             if entry:entry["url"]="studio:"+key
-        oldres.update(blob=key,kind="inline",url="")
+        oldres.update(blob=key,kind="inline",url="",managed=False)
     else: raise ValueError("未知操作")
     inventory.reconcile(w,previous)
     c.execute("UPDATE draft SET revision=?,body=? WHERE id=1",(old+1,s.encode_workspace(w)))

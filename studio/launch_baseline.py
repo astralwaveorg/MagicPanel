@@ -51,7 +51,7 @@ def promote(c,doc,expected,live_id,probes,first=False):
     rev,w=s.workspace(c)
     active=c.execute("SELECT release FROM live").fetchone()[0]
     if (rev,active)!=(expected,live_id):raise ValueError("草稿或发布已变化，拒绝覆盖")
-    digest=hashlib.sha256(s.encode(doc)).hexdigest()
+    digest=hashlib.sha256(s.encode({k:v for k,v in doc.items() if k!="ownership"})).hexdigest()
     if w.get("launch_digest")==digest:return {"unchanged":True,"release":active,"build":w["origin_build"]}
     if doc["build"]<w.get("origin_build",0):raise ValueError("来源构建比当前基线旧")
     if not first and (w.get("launch_revision")!=rev or c.execute("SELECT revision FROM releases WHERE id=?",(active,)).fetchone()[0]!=rev):raise ValueError("草稿有独立修改，请先审阅后合并")
@@ -97,6 +97,12 @@ def promote(c,doc,expected,live_id,probes,first=False):
         t.update(base=cfg,order=order);checked+=1
     w["policies"]["default"]["order"]=model.common_order([w["templates"][k]["order"] for k in sorted(keys)])
     w.update(origin_build=doc["build"],launch_digest=digest,launch_revision=rev+1)
+    if "ownership" in doc:
+        from .source_index import install
+        for row in w["sources"].values():
+            if row.get("index_build"):
+                for k in ("index_build","owned","raw_names","ignored","group","scope","template"):row.pop(k,None)
+        install(c,w,doc["build"],doc["ownership"])
     inventory.reconcile(w,old)
     c.execute("UPDATE draft SET revision=?,body=?",(rev+1,s.encode_workspace(w)))
     release=cc.publish(c,"首发来源同步",rev+1)
