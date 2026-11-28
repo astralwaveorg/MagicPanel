@@ -46,6 +46,12 @@ tmp/
 /studio/docs/**
 !/studio/docs/节点检测与发布验收.md
 !/studio/docs/preview/
+!/studio/docs/preview/capabilities/
+!/studio/docs/preview/capabilities/subscriptions.png
+!/studio/docs/preview/capabilities/node-checks.png
+!/studio/docs/preview/capabilities/routing.png
+!/studio/docs/preview/capabilities/client-matrix.png
+!/studio/docs/preview/capabilities/release.png
 !/studio/docs/生产交付与兼容矩阵.md
 !/studio/docs/architecture.md
 !/studio/docs/delivery.md
