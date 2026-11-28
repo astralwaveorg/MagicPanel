@@ -57,7 +57,7 @@ STUDIO_DEPLOY_SCOPE=studio bash studio/ops/deploy.sh
 
 在 NAS 的 `/opt/magicpanel-v2/current` 下运行 `ops/sync-published.sh`。旧服务只读导出已发布的平台 YAML 和分发中的规则正文；两只容器用管道交接，不导入旧账号、设备密钥或历史。首次接管已审阅的草稿 3、发布 3 时，用 `--first --revision 3 --release 3`；加 `--check` 只试构建。后续用 `--follow`。系统定时器每 15 分钟检查旧服务的生效构建号。有人在 Studio 独立编辑或回退时，定时同步不覆盖该工作区；运维应先比较差异。停用跟随：`systemctl disable --now magicpanel-studio-source.timer`。
 
-OmniSub 只处理内网中的节点。逐字段相等的结果才能替代原节点；不相等时保留原 YAML，由对应引擎渲染。若 Surge 或 Shadowrocket 无法表达某个节点，本站沿用同平台、同客户端、同线路上一次已发布的整份配置和规则资源。有此情况时订阅页显示来源版本，HTTP 的 `X-Studio-Content-Release` 返回内容版本。新建组合没有历史配置时仍拒绝发布。客户端支持全新节点或规则不能从这个回退结果推断。
+OmniSub 只处理内网中的节点。逐字段相等的结果才能替代原节点；不相等时保留原 YAML，由对应引擎渲染。生产实例仅使用通过检测的公网节点。Surge 或 Shadowrocket 无法表达某个节点时，从该客户端配置移除它，规则与组继续使用当前草稿。历史发布仍保留当时的行为：若某份配置沿用了更早的版本，订阅页会标出，HTTP 的 `X-Studio-Content-Release` 也会返回实际内容版本。启用检测后，只能在线恢复节点证据仍有效的合格发布。详见[节点检测与发布验收](节点检测与发布验收.md)。
 
 正式部署和验收入口为 `https://v2.magichub.top:8443/`。已有 homehub 入口作为别名指向同一工作区。登录、订阅、远程资源及 Surge 的更新地址跟随访问域名。登录 Cookie 限本域；原账号可在新域名重新登录。
 

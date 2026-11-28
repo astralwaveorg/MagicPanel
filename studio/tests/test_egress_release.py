@@ -38,8 +38,10 @@ def test_gate_checks_every_engine_rules_order_and_rotated_secret(db):
                     assert healthy["password"] in content
                     if e=="surge5":assert "DOMAIN,other.example,REJECT" in content and "V6 = " not in content
                     if e=="mihomo":assert [n["name"] for n in cc.load(content)["proxies"]]==["Working","V6"]
+        q.verify_rollback(c,rid)
         assert cc.publish(c,"qa",rev)==rid
         record(c,healthy,"ok",q.FRESH+1)
+        with pytest.raises(ValueError,match="过期"):q.verify_rollback(c,rid)
         with pytest.raises(ValueError,match="过期"):cc.publish(c,"qa",rev)
         assert q.key({**healthy,"password":"new"})!=q.key(healthy)
         assert q.key({**healthy,"name":"another label"})==q.key(healthy)

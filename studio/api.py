@@ -211,6 +211,8 @@ def rollback(body:dict,user=Depends(actor)):
         if body.get("expected")!=live:raise ValueError("发布已更新，请刷新")
         if not c.execute("SELECT 1 FROM releases WHERE id=?",(rid,)).fetchone():raise ValueError("版本不存在")
         if c.execute("SELECT 1 FROM catalogs").fetchone() and not c.execute("SELECT 1 FROM catalogs WHERE release=?",(rid,)).fetchone():raise ValueError("此旧版没有统一订阅产物，不能在线回滚")
+        from . import node_health
+        if node_health.strict(c):node_health.verify_rollback(c,rid)
         c.execute("UPDATE live SET release=?",(rid,));c.execute("UPDATE automation SET enabled=0")
         s.event(c,user,f"回滚至 #{rid}，暂停自动发布")
     return {"release":rid}

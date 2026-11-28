@@ -94,3 +94,20 @@ def project(cfg,removed):
         elif "proxies" in g:g["proxies"]=[v for v in g["proxies"] if v not in gone|empty_groups]
     cfg["rules"]=[inv.target(line,cc.rule_target(line),"REJECT") if cc.rule_target(line) in gone else line for line in cfg["rules"]]
     return len(empty_groups)
+
+
+def verify_rollback(c,rid):
+    """An archived feed can be restored online only while its delivered egresses still have evidence."""
+    import json
+    from . import compiler as cc
+    row=c.execute("SELECT body FROM client_catalogs WHERE release=?",(rid,)).fetchone()
+    if not row:raise ValueError("目标版本没有经过节点检测的交付记录")
+    catalog=json.loads(s.unseal(row[0]));seen=set();ev=evidence(c);private=private_routes(c);now=int(time.time())
+    for nets in catalog["targets"].values():
+        for ent in nets.values():
+            if not ent.get("qualified") or ent.get("retained_from"):raise ValueError("目标版本未完整检测节点，请恢复为草稿并重新发布")
+            if ent.get("format")=="conf" or ent["config"] in seen:continue
+            seen.add(ent["config"])
+            for n in cc.load(s.read_blob(c,ent["config"])).get("proxies",[]):
+                if not dedicated(n,private) and status(key(n),ev,now)[0]!="ok":
+                    raise ValueError("目标版本含失效或已过期的节点，请恢复为草稿并重新发布")
