@@ -1,5 +1,5 @@
 """Run inside an isolated, network-none Studio image; expose only an aggregate digest."""
-import hashlib,http.client,json,os,re,shutil,subprocess,sys,time
+import hashlib,hmac,http.client,json,os,re,shutil,subprocess,sys,time
 from pathlib import Path
 from urllib.parse import urlencode
 from studio import store as s,subscription
@@ -9,12 +9,19 @@ def run():
     s.ROOT.mkdir(mode=0o700)
     for name in ("master.key","studio.sqlite3"):shutil.copyfile(Path("/recovery")/name,s.ROOT/name)
     s.init()
+    if os.environ.get("STUDIO_REPLAY_MIGRATE")=="1":
+        subprocess.run([sys.executable,"-m","studio.platform_upgrade"],stdout=sys.stderr,check=True)
     with s.tx(True) as c:
         c.execute('UPDATE automation SET enabled=0')
         # No network egress or host ports; all background writes stay in the disposable copy.
         r=c.execute("SELECT token FROM subscription_key WHERE id=1").fetchone()
-        demand(r,"missing existing feed key")
-        token=s.unseal(r[0]).decode();rid,cat=subscription.catalog(c,token)
+        if r:token=s.unseal(r[0]).decode()
+        else:
+            # A new workspace may not have issued a link. Use the same disposable key in each replay.
+            import base64
+            token=base64.urlsafe_b64encode(hmac.digest((s.ROOT/"master.key").read_bytes(),b"Studio isolated replay key","sha256")).decode().rstrip("=")
+            c.execute("INSERT INTO subscription_key VALUES(1,?,?)",(s.digest(token.encode()),s.seal(token.encode())))
+        rid,cat=subscription.catalog(c,token)
         devices=[s.unseal(row[0]).decode() for row in c.execute('select token from devices order by id')]
     h="127.0.0.1";port=8043
     server=subprocess.Popen([sys.executable,"-m","uvicorn","studio.api:app","--host",h,"--port",str(port),"--no-access-log"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)

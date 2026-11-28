@@ -33,9 +33,14 @@ def tick():
                 c.execute("UPDATE automation SET failed_revision=?,error=?",(draft[0],str(e)[:240] if isinstance(e,ValueError) else "候选配置缺少必需字段"))
             else:c.execute("UPDATE automation SET failed_revision=NULL,error=''")
             c.execute("RELEASE candidate")
+def deployment_held():
+    return (s.ROOT / ".deploy-hold").exists()
+
 async def worker():
     while True:
         await asyncio.sleep(35)
+        if deployment_held():
+            continue
         try:
             from .sync import due
             await asyncio.to_thread(due)
@@ -57,6 +62,8 @@ async def lifespan(app):
 app=FastAPI(title="MagicPanel Studio",docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
 @app.middleware("http")
 async def protect(req,call):
+    if deployment_held() and (req.url.path != "/healthz" or req.method != "GET"):
+        return JSONResponse({"detail":"服务正在更新，请稍后重试"},503,headers={"Retry-After":"15","Cache-Control":"no-store"})
     if req.method not in ("GET","HEAD","OPTIONS"):
         if req.headers.get("origin") not in (None,ORIGIN) or req.headers.get("x-studio")!="1":
             return JSONResponse({"detail":"请求来源无效"},403)

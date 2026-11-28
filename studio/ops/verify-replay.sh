@@ -13,9 +13,9 @@ trap 'rm -rf -- "$stage"' EXIT
 box=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)"
      --tmpfs /tmp -e PYTHONPATH=/srv -e STUDIO_DATA=/tmp/isolated -v "$script:/qa/replay.py:ro" -v "$snapshot:/recovery:ro")
 for phase in baseline candidate restored; do
-    image=$previous
-    if [[ "$phase" = candidate ]]; then image=$candidate; fi
-    docker run "${box[@]}" "$image" python /qa/replay.py > "$stage/$phase.json"
+    image=$previous; migrate=0
+    if [[ "$phase" = candidate ]]; then image=$candidate; migrate=1; fi
+    docker run "${box[@]}" -e STUDIO_REPLAY_MIGRATE="$migrate" "$image" python /qa/replay.py > "$stage/$phase.json"
     echo "$phase $(cat "$stage/$phase.json")"
 done
 if ! cmp -s "$stage/baseline.json" "$stage/restored.json"; then echo '恢复演练未能重现原订阅，停止部署。' >&2; exit 1; fi

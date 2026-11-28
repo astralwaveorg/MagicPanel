@@ -1,5 +1,6 @@
 """Create an offline-verifiable Studio recovery set; never overwrite an existing directory."""
 import argparse
+from contextlib import closing
 import os
 from pathlib import Path
 import shutil
@@ -48,7 +49,23 @@ def snapshot(source,dest):
         if tmp.exists():shutil.rmtree(tmp)
 
 
+def restore_stopped(source,dest):
+    """Restore the whole SQLite database, including account/session tables and WAL-backed edits."""
+    source=Path(source).resolve();dest=Path(dest).resolve()
+    if source==dest or not (dest/".deploy-hold").is_file():
+        raise ValueError("只允许还原处于部署维护状态的独立目标")
+    if (source/"master.key").read_bytes()!=(dest/"master.key").read_bytes():
+        raise ValueError("恢复副本的密钥与工作区不匹配")
+    expected=verify(source)
+    with closing(sqlite3.connect((source/"studio.sqlite3").as_uri()+"?mode=ro",uri=True)) as src, closing(sqlite3.connect((dest/"studio.sqlite3").as_uri()+"?mode=rw",uri=True)) as out:
+        src.backup(out)
+    if verify(dest)!=expected:raise ValueError("恢复后的生效版本或对象校验不一致")
+    return expected
+
+
 if __name__=="__main__":
     parser=argparse.ArgumentParser();parser.add_argument("source",type=Path);parser.add_argument("destination",type=Path,nargs="?")
+    parser.add_argument("--restore-stopped",action="store_true")
     args=parser.parse_args();os.umask(0o077)
-    print(json.dumps(snapshot(args.source,args.destination) if args.destination else verify(args.source)))
+    if args.restore_stopped and not args.destination:parser.error("恢复需要指定维护中的目标目录")
+    print(json.dumps(restore_stopped(args.source,args.destination) if args.restore_stopped else snapshot(args.source,args.destination) if args.destination else verify(args.source)))
