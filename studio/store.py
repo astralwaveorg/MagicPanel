@@ -74,6 +74,8 @@ def init():
             os.fsync(f.fileno())
     with tx() as c:
         c.executescript(DDL)
+        from .node_health import DDL as NODE_CHECKS
+        c.executescript(NODE_CHECKS)
         from .converter import DDL as CONVERSIONS
         c.execute(CONVERSIONS)
     with tx(True) as c:

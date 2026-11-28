@@ -53,6 +53,7 @@ def refresh(kind,key,actor,*,manual=False):
                 c.execute("UPDATE draft SET revision=revision+1,body=?",(s.encode_workspace(w),));s.event(c,actor,"更新来源快照")
                 from .access import hold_for_review
                 hold_for_review(c,actor)
+            if kind=="source":c.execute("DELETE FROM source_refresh_queue WHERE id=?",(key,))
             c.execute("INSERT OR REPLACE INTO checks VALUES(?,?,?,?)",(kind,key,int(time.time()),""))
         return {"changed":changed,**({"nodes":count} if kind=="source" else {})}
     except Exception as exc:
@@ -76,7 +77,7 @@ def due():
         checks={(r[0],r[1]):r[2] for r in c.execute("SELECT kind,key,at FROM checks")}
     if pending:
         key,ticket=pending
-        try:refresh("source",key,"删除来源后刷新")
+        try:refresh("source",key,"订阅来源刷新")
         except RefreshBusy:return
         except (ValueError,KeyError):pass
         with s.tx(True) as c:c.execute("DELETE FROM source_refresh_queue WHERE id=? AND ticket=?",(key,ticket))

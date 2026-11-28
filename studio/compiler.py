@@ -163,6 +163,13 @@ def publish(c,actor,expected,force=False):
     if expected!=rev:
         raise ValueError("草稿已更新，请重新载入差异")
     active=c.execute("SELECT r.id,r.revision FROM live l JOIN releases r ON r.id=l.release").fetchone()
+    from . import node_health
+    good=signature=None
+    private=set()
+    if node_health.strict(c):
+        private=node_health.private_routes(c)
+        good,signature=node_health.decision(c,ws)
+        force=force or signature!=c.execute("SELECT signature FROM node_gate").fetchone()[0]
     if not force and active and active["revision"]==rev:
         return active["id"]
     from .routing import effective
@@ -173,6 +180,14 @@ def publish(c,actor,expected,force=False):
         t=effective(ws,ws["templates"][tid],network)
         try:
             cfg,resources=compile_template(ws,t)
+            excluded=empty=0
+            if good is not None:
+                leaves=cfg.get("proxies",[])
+                dedicated={t.get("identity",{}).get("node",{}).get(n["name"],{}).get("alias") or n["name"] for n in t["base"].get("proxies",[]) if node_health.dedicated(n,private)}
+                removed={n["name"] for n in leaves if node_health.key(n) not in good and n["name"] not in dedicated}
+                empty=node_health.project(cfg,removed)
+                excluded=len(leaves)-len(cfg.get("proxies",[]))
+                if leaves and not cfg.get("proxies"):raise ValueError("当前模板没有通过检测的节点")
             for key in resources:
                 if not c.execute("SELECT 1 FROM blobs WHERE id=?",(key,)).fetchone():raise ValueError("依赖资源缺失")
             text=dump(cfg)
@@ -182,6 +197,7 @@ def publish(c,actor,expected,force=False):
         except (ValueError,TypeError,KeyError) as e:
             raise ValueError(f"{t['name']} · {ws['networks'][network]['name']}：{e}") from None
         manifests[pair]={"config":s.put_blob(c,text.encode()),"resources":resources,"engine":t["engine"],"yaml_revision":2}
+        if good is not None:manifests[pair].update(qualified=True,excluded=excluded,empty=empty,nodes=len(cfg.get("proxies",[])))
         return manifests[pair]
     # Even a platform without an enrolled device must have a valid baseline.
     for tid in ws["templates"]:build(tid,"default")
@@ -203,6 +219,7 @@ def publish(c,actor,expected,force=False):
         if active:delivery.protect_existing_outputs(c,active["id"],rid)
         c.execute("INSERT INTO catalogs VALUES(?,?)",(rid,s.seal(s.encode(catalog))))
     c.execute("INSERT OR REPLACE INTO live VALUES(1,?)",(rid,))
+    if signature is not None:c.execute("UPDATE node_gate SET enabled=1, signature=?",(signature,))
     s.event(c,actor,f"发布 #{rid} · 草稿 {rev}")
     return rid
 

@@ -11,6 +11,7 @@
  ios:'M7 2h10a1 1 0 011 1v18a1 1 0 01-1 1H7a1 1 0 01-1-1V3a1 1 0 011-1z M10 5h4 M11 19h2',
  android:'M6 10h12v8H6z M6 8a6 6 0 0112 0z M8 3 6 1 M16 3l2-2 M3 11v5 M21 11v5 M9 18v4 M15 18v4',
  home:'M3 3h8v8H3z M14 3h7v5h-7z M14 11h7v10h-7z M3 14h8v7H3z',
+ policies:'M4 5h5v5H4z M15 3h5v5h-5z M15 16h5v5h-5z M9 7h3v11h3 M12 5h3',
  networks:'M4 6h6l4 12h6 M4 18h6l4-12h6 M17 3l3 3-3 3 M17 15l3 3-3 3',
  rules:'M4 4h15v16H4z M7 8h9 M7 12h9 M7 16h6',nodes:'M5 4h5v5H5z M14 15h5v5h-5z M5 15h5v5H5z M7 9v6 M8 12h8v3',system:'M3 12h4l3-7 4 14 3-7h4',
  library:'M3 4h4v16H3z M9 4h4v16H9z M15 5l4-1 3 15-4 1z',

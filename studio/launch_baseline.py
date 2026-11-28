@@ -105,6 +105,16 @@ def promote(c,doc,expected,live_id,probes,first=False):
         install(c,w,doc["build"],doc["ownership"])
     inventory.reconcile(w,old)
     c.execute("UPDATE draft SET revision=?,body=?",(rev+1,s.encode_workspace(w)))
+    from .node_health import AwaitingChecks,strict,decision
+    if strict(c):
+        try:decision(c,w)
+        except AwaitingChecks:
+            # The worker must be able to see the new draft to test newly imported credentials.
+            for key in keys:
+                t=w["templates"][key]
+                if cc.compile_template(w,t)[0]["rules"]!=list(dict.fromkeys(cc.load(doc["targets"][key]["yaml"])["rules"])):raise ValueError("来源规则顺序改变")
+            s.event(c,"首发来源同步","已写入新基线，等待节点检测")
+            return dict(release=active,revision=rev+1,build=doc["build"],pending=True)
     release=cc.publish(c,"首发来源同步",rev+1)
     for tid in keys:
         row=w["templates"][tid]

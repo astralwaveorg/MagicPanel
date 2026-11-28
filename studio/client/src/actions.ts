@@ -31,7 +31,7 @@ export async function act(action:string,id:string,c:Ctx){
  sel('type','匹配条件',[['DOMAIN-SUFFIX','域名及子域名'],['DOMAIN','精确域名'],['DOMAIN-KEYWORD','域名包含关键词'],['IP-CIDR','IP 网段'],['RULE-SET','规则资源名称']]),f('value','匹配值'),sel('dest','流量去向',choices(['DIRECT','REJECT',...d.groups.map(g=>g.name)])),sel('scope','应用范围',[['shared','使用这套规则的所有模板'],['profile',p.name+' 的所有客户端'],['target','仅当前引擎']]),sel('priority','插入位置',[['first','优先匹配'],['last','兜底之前']])],run:v=>edit('rule_save',{line:[v.type,v.value.trim(),v.dest].join(','),first:v.priority==='first',templates:v.scope==='shared'?policyTargets:v.scope==='profile'?Object.values(p.adapters):[target]})})
  if(action==='rule-edit')open({title:'编辑共享规则',desc:'所有引用这条规则的模板都会收到修改。',fields:[f('line','规则',s.rules[id])],run:v=>edit('rule_save',{id,line:v.line})})
  if(action==='rule-del')confirm('删除共享规则',s.rules[id],()=>edit('rule_remove',{id}),'删除')
- if(action==='group-edit'||action==='group-new'){const g=d.groups.find(x=>x.name===id);open({title:g?'编辑策略组':'新建策略组',fields:[f('name','组名',g?.name||''),sel('type','选择方式',[['select','手动选择'],['fallback','按序故障切换'],['url-test','延迟优选'],['load-balance','负载均衡'],['relay','链式代理']],g?.type),order('members','候选成员顺序',choices([...new Set(['DIRECT','REJECT',...d.groups.map(v=>v.name),...d.nodes.map(v=>v.name)])].filter(x=>x!==id)),g?.proxies||[])],run:v=>edit('group_save',{...v,template:target,original:g?.name,members:lines(v.members)})})}
+ if(action==='group-edit'||action==='group-new'){const g=d.groups.find(x=>x.name===id);open({title:g?'编辑策略组':'新建策略组',fields:[f('name','组名',g?.name||''),sel('type','选择方式',[['select','手动选择'],['fallback','按序故障切换'],['url-test','延迟优选'],['load-balance','负载均衡'],['relay','链式代理']],g?.type),order('members','候选成员顺序',choices([...new Set(['DIRECT','REJECT',...d.groups.map(v=>v.name),...d.nodes.map(v=>v.name)])].filter(x=>x!==id)),g?.proxies||[]),sel('scope','应用范围',[['target','当前基础模板'],['policy','共用方案的所有平台']])],run:v=>edit('group_save',{...v,template:target,original:g?.name,members:lines(v.members)})})}
  if(action==='network-new')open({title:'新建线路方案',desc:'新方案沿用所选线路当前的规则和节点顺序。',fields:[f('name','方案名称'),sel('copy','以哪套线路为起点',nets,network)],run:v=>edit('network_save',v)})
  if(action==='network-group'){
   const g=d.groups.find(x=>x.name===id);if(!g)throw Error('请选择策略组')
@@ -39,6 +39,31 @@ export async function act(action:string,id:string,c:Ctx){
   order('prefer',g.name+' · 优先成员',choices([...new Set([...(g.proxies||[]),'DIRECT',...d.groups.map(v=>v.name),...d.nodes.map(v=>v.name)])].filter(v=>v!==id)),existing?.prefer||[])],run:v=>edit('network_save',{id:network,name:net.name,group:id,type:v.type,prefer:lines(v.prefer)})})}
  if(action==='network-rules')open({title:net.name+' · 规则差异',desc:'只需选择这套线路要优先匹配或排除的规则。',fields:[order('first','提前匹配',ruleOpts.filter(([,l])=>!l.startsWith('MATCH,')),net.rules.first||[]),order('omit','此线路不使用',ruleOpts.filter(([,l])=>!l.startsWith('MATCH,')),net.rules.omit||[])],run:v=>edit('network_save',{id:network,name:net.name,first:lines(v.first),omit:lines(v.omit)})})
  const present=(a:any)=>open({title:a.op?'审阅建议':'配置诊断',desc:a.summary,fields:[],action:a.op?'应用到草稿':'完成',run:async()=>{if(a.op){await api('edit',{revision:a.revision,op:a.op,data:a.data});await refresh();notify('草稿已保存')}}})
+ if(action==='group-delete')confirm('删除策略组',id+' 将从当前基础模板移除。有规则或其他对象引用时不能删除。',()=>edit('group_remove',{template:target,name:id}),'删除')
+ if(action==='node-check'){const r=await api('node-check',{template:target,id});await refresh();notify(r.queued?'已排队检测 '+r.queued+' 个节点':'最近已检测或没有需要检测的节点')}
+ if(action==='node-form'){
+  const protocols:Option[]=[['hysteria2','Hysteria 2'],['trojan','Trojan'],['ss','Shadowsocks'],['vless','VLESS Reality'],['anytls','AnyTLS'],['socks5','SOCKS5']]
+  open({title:'手动录入自建节点',fields:[sel('type','协议',protocols)],action:'下一步',run:v=>{
+   const type=v.type, credential=f(type==='vless'?'uuid':'password',type==='vless'?'UUID':'密码','','password')
+   const fields:Field[]=[f('name','节点名称'),f('server','服务器地址'),f('port','端口','443')]
+   if(type==='socks5')fields.push(f('username','用户名（可留空）'))
+   fields.push(credential)
+   if(type==='ss')fields.push(f('cipher','加密方式','aes-128-gcm'))
+   if(['trojan','anytls','vless','hysteria2'].includes(type))fields.push(f('sni','TLS 服务器名（SNI）'))
+   if(type==='vless')fields.push(f('publicKey','Reality 公钥'),f('shortId','Short ID'),f('flow','Flow','xtls-rprx-vision'))
+   fields.push(sel('group','加入策略组',groupOpts),sel('scope','应用范围',[['policy','共用方案的所有平台'],['target','当前基础模板']]))
+   open({title:'录入 '+protocols.find(x=>x[0]===type)?.[1],desc:'保存到草稿后会检测连接。公网节点通过后才会进入新订阅。',fields,action:'预览节点',run:async a=>{
+    const n:Record<string,unknown>={type,name:a.name.trim(),server:a.server.trim(),port:Number(a.port)}
+    if(!n.name||!n.server||!Number.isInteger(n.port)||Number(n.port)<1||Number(n.port)>65535)throw Error('请填写节点名称、服务器和有效端口')
+    if(type!=='socks5'&&!(a.uuid||a.password))throw Error('请填写认证凭据')
+    if(type==='socks5'&&Boolean(a.username)!==Boolean(a.password))throw Error('用户名和密码需一起填写或一起留空')
+    for(const k of ['password','uuid','username','cipher','flow'])if(a[k])n[k]=a[k]
+    if(type==='vless'){if(!a.publicKey||!a.sni)throw Error('请填写 Reality 公钥和 SNI');Object.assign(n,{tls:true,servername:a.sni,'client-fingerprint':'chrome','reality-opts':{'public-key':a.publicKey,'short-id':a.shortId||''}})}
+    else if(a.sni)n.sni=a.sni
+    present(await api('node-preview',{text:JSON.stringify(n),template:target,group:a.group,scope:a.scope}))
+   }})
+  }})
+ }
  if(action==='add-node')open({title:'导入节点',desc:'粘贴节点链接或 YAML，在本地转换后预览。',fields:[f('text','节点信息','','area'),sel('group','加入策略组',groupOpts),sel('scope','范围',[['policy','共用方案的所有平台'],['target',p.name+' / '+d.engine]])],action:'识别并预览',run:async v=>present(await api('node-preview',{...v,template:target}))})
  if(action==='ai')open({title:'配置助手',desc:'节点凭据在本地处理。MiniMax 根据规则和组的摘要给出建议，不直接发布。',fields:[sel('mode','任务',[['rule','用自然语言写规则'],['node','识别节点并建议分组'],['diagnose','诊断配置问题'],['optimize','检查并优化规则']]),f('text','描述意图，或在节点模式粘贴节点数据','','area')],action:'生成建议',run:async v=>present(await api('assistant',{...v,template:target}))})
  if(action==='preview'){const r=await api('preview/'+target+'?network='+network);open({title:p.name+' · '+net.name,desc:r.rules+' 条规则，'+r.nodes+' 个节点，'+r.resources+' 份规则资源。修改范围：'+(r.sections.join('、')||'无')+'。',fields:r.added.length||r.removed.length?[f('diff','规则变化',[...r.added.map((x:string)=>'+ '+x),...r.removed.map((x:string)=>'− '+x)].join('\n'),'area')]:[],action:'完成',run:()=>{}})}

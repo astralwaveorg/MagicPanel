@@ -28,7 +28,8 @@ def tick():
     with s.tx(True) as c:
         row=c.execute("SELECT enabled,failed_revision FROM automation").fetchone()
         draft=c.execute("SELECT revision FROM draft").fetchone()
-        if row["enabled"] and draft and row["failed_revision"]!=draft[0]:
+        from . import node_health
+        if row["enabled"] and draft and (row["failed_revision"]!=draft[0] or node_health.strict(c)):
             c.execute("SAVEPOINT candidate")
             try: cc.publish(c,"自动发布",draft[0])
             except (KeyError,ValueError,TypeError) as e:
@@ -38,6 +39,20 @@ def tick():
             c.execute("RELEASE candidate")
 def deployment_held():
     return (s.ROOT / ".deploy-hold").exists()
+
+async def qualification_worker():
+    from . import node_health
+    while True:
+        await asyncio.sleep(5)
+        if deployment_held():continue
+        try:
+            with s.tx() as c:enabled=node_health.strict(c)
+            if enabled:
+                await asyncio.to_thread(node_health.run_batch)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).error("节点检测未完成，将重试")
+            await asyncio.sleep(20)
 
 async def worker():
     while True:
@@ -57,11 +72,11 @@ async def worker():
             logging.getLogger(__name__).error("自动任务未完成，稍后重试")
 @asynccontextmanager
 async def lifespan(app):
-    s.init(); task=asyncio.create_task(worker())
+    s.init(); tasks=[asyncio.create_task(f()) for f in (worker,qualification_worker)]
     try:yield
     finally:
-        task.cancel()
-        with suppress(asyncio.CancelledError):await task
+        for task in tasks:task.cancel()
+        await asyncio.gather(*tasks,return_exceptions=True)
 app=FastAPI(title="MagicPanel Studio",docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
 @app.middleware("http")
 async def protect(req,call):
@@ -136,7 +151,26 @@ def template(tid:str,network:str="default",user=Depends(actor)):
         _,w=s.workspace(c)
         view=service.template_detail(effective(w,w["templates"][tid],network),w,tid)
         if access.role(c,user) not in ("admin","editor"):view["settings"]={}
+        from . import node_health as q
+        private=q.private_routes(c);ev=q.evidence(c);queued={r[0] for r in c.execute("SELECT key FROM node_rechecks")}
+        for row,n in zip(view["nodes"],w["templates"][tid]["base"].get("proxies",[])):
+            k=q.key(n);status,at,ms=q.status(k,ev,int(time.time()))
+            row.update(health="private" if q.dedicated(n,private) else status,checked=at,ms=ms,queued=k in queued)
         return view
+@app.post("/api/node-check")
+def queue_node_check(body:dict,user=Depends(actor)):
+    from . import node_health as q, inventory
+    with s.tx(True) as c:
+        if not q.strict(c):raise ValueError("此部署尚未启用节点检测")
+        _,w=s.workspace(c);tid=body["template"];id_=body.get("id")
+        t=w["templates"][tid]
+        nodes=[inventory.node_row(w,tid,id_)[0]] if id_ else t["base"].get("proxies",[])
+        private=q.private_routes(c)
+        keys={q.key(n) for n in nodes if not q.dedicated(n,private) and not t.get("identity",{}).get("node",{}).get(n["name"],{}).get("disabled")}
+        now=int(time.time());ev=q.evidence(c)
+        keys={k for k in keys if now-ev.get(k,(0,))[0]>=60}
+        c.executemany("INSERT OR IGNORE INTO node_rechecks VALUES(?,?)",[(k,now) for k in keys])
+        return {"queued":len(keys)}
 @app.get("/api/resources/{name}")
 def resource(name:str,user=Depends(actor)):
     with s.tx() as c:
@@ -286,7 +320,7 @@ from . import subscription as subs
 def subscription_info(user=Depends(actor)):
     with s.tx(True) as c:
         key=subs.issue(c);_,cat=subs.catalog(c,key)
-        return {"base":request_origin.get()+"/sub/"+key,"profiles":cat["profiles"],"deliveryProfiles":cat.get("deliveryProfiles",cat["profiles"]),"networks":cat["networks"],"stats":{tid:{n:{k:v for k,v in e.items() if k in ("error","nodes","excluded","empty","retained_from")} for n,e in nets.items()} for tid,nets in cat["targets"].items()}}
+        return {"base":request_origin.get()+"/sub/"+key,"profiles":cat["profiles"],"deliveryProfiles":cat.get("deliveryProfiles",cat["profiles"]),"networks":cat["networks"],"stats":{tid:{n:{k:v for k,v in e.items() if k in ("error","nodes","excluded","empty","retained_from","incompatible","qualified")} for n,e in nets.items()} for tid,nets in cat["targets"].items()}}
 @app.post("/api/subscription/rotate")
 def subscription_rotate(user=Depends(actor)):
     with s.tx(True) as c:

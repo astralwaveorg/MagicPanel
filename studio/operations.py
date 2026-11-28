@@ -22,7 +22,8 @@ def status(c,user):
     if any(v["retained_from"] for v in outputs):warnings.append("部分客户端沿用上次发布的配置，详情见下方")
     if automation["error"]:warnings.append("自动发布未通过校验")
     if any(v["error"] for v in sources):warnings.append("有来源刷新失败，正在使用上次快照")
-    if any(v["excluded"] or v["empty"] or v["error"] for v in outputs):warnings.append("生效版本包含无法完整交付的客户端配置")
+    if any(v["empty"] for v in outputs):warnings.append("部分策略组没有可交付的节点，已设为拒绝连接")
+    if any(v["error"] for v in outputs):warnings.append("部分客户端配置构建失败")
     last_backup=backups[-1].stat().st_mtime if backups else None
     if not last_backup or time.time()-last_backup>172800:warnings.append("最近 48 小时没有日备份")
     return dict(revision=rev,release=live[0],published=live[2],deployed_revision=live[1],events=events,checks=sources,outputs=outputs,

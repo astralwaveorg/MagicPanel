@@ -13,6 +13,7 @@ services:
       - ${STUDIO_STATE_DIR:?set STUDIO_STATE_DIR}:/var/lib/magicpanel-studio
       - ${STUDIO_AI_KEY:?set STUDIO_AI_KEY}:/run/secrets/minimax:ro
     environment:
+      STUDIO_NODE_CHECKS: "1"
       STUDIO_REQUIRE_CORE: "1"
       STUDIO_NATIVE_LAST_GOOD: "1"
       STUDIO_ORIGIN_ALIASES: https://v2.homehub.stream:8443

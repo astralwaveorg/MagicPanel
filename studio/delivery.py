@@ -71,9 +71,27 @@ def prepare(c,rid,cat,removed=None):
                 from .native_scope import apply
                 k=(ent["config"],eng,extra,p["platform"],tuple(sorted(mapping.items())))
                 if k not in cache:
-                    try:cache[k]=portable(c,ent,eng) if eng=="mihomo" else apple.build(c,apply(cc.load(s.read_blob(c,ent["config"])),mapping),eng,extra,p["platform"])
+                    try:
+                        if eng=="mihomo":cache[k]=portable(c,ent,eng)
+                        else:
+                            cfg=cc.load(s.read_blob(c,ent["config"]))
+                            scoped=mapping
+                            if ent.get("qualified"):
+                                from .node_health import project
+                                from .native_scope import issues
+                                present={n["name"] for n in cfg.get("proxies",[])}
+                                scoped={x:y for x,y in mapping.items() if x in present and y in present}
+                                cfg=apply(cfg,scoped)
+                                missing={x["name"] for x in issues(cfg,eng)["unavailable"]} | {x for x,y in mapping.items() if x in present and y not in present}
+                                empty=project(cfg,missing)
+                                if present and not cfg.get("proxies"):raise ValueError("没有可交付给此客户端的合格节点")
+                                result=apple.build(c,cfg,eng,extra,p["platform"])
+                                result.update(qualified=True,excluded=ent.get("excluded",0)+len(missing),
+                                              incompatible=len(missing),empty=ent.get("empty",0)+empty)
+                                cache[k]=result
+                            else:cache[k]=apple.build(c,apply(cfg,scoped),eng,extra,p["platform"])
                     except (ValueError,KeyError,TypeError) as e:
-                        old=retained(pid,eng,net,tid) if isinstance(e,apple.UnrepresentableNode) else None
+                        old=retained(pid,eng,net,tid) if isinstance(e,apple.UnrepresentableNode) and not ent.get("qualified") else None
                         if old:
                             targets[aid][net]=old
                             continue

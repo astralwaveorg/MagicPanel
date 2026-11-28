@@ -93,3 +93,5 @@ header{height:55px}.layout{min-height:calc(100dvh - 55px)}.sidebar{padding-top:2
 @media(max-width:520px){.rule-toolbar{gap:6px}.rule-toolbar>button{padding-inline:8px}}
 @media(max-width:420px){.rule-toolbar{gap:4px}.rule-toolbar>button{padding-inline:5px;font-size:13px}}
 @media(max-width:350px){.rule-toolbar>button{padding-inline:4px;font-size:12px}}
+
+.list-filter{display:grid;gap:.35rem;max-width:26rem;margin:.8rem 0}.list-filter select{width:100%}

@@ -75,23 +75,9 @@ def edit(c,actor,rev,op,p):
     elif op=="profile_copy":
         from .platforms import duplicate
         duplicate(w,p["from"],label(p["name"]),uid("platform-"))
-    elif op=="group_save":
-        if not t:raise ValueError("模板不存在")
-        groups=t["base"].setdefault("proxy-groups",[])
-        name=label(p["name"]); prev=p.get("original")
-        g=next((g for g in groups if g["name"]==prev),None) if prev else None
-        if prev and not g:raise ValueError("原策略组不存在")
-        if prev and name!=prev:inventory.rename_group(w,t,p["template"],prev,name);g["name"]=name
-        if not prev and any(g["name"]==name for g in groups):raise ValueError("组名重复")
-        typ=p["type"]; members=p["members"]
-        if typ not in ("select","fallback","url-test","load-balance","relay"):raise ValueError("不支持的组类型")
-        if not isinstance(members,list) or len(set(members))!=len(members) or not (members or (g or {}).get("use")):raise ValueError("请指定不重复的候选成员")
-        if not g:g={"name":name};groups.append(g)
-        g.update(type=typ,proxies=[name if prev and x==prev else x for x in members])
-        if typ in ("fallback","url-test","load-balance"):
-            g.setdefault("interval",600)
-            if t["engine"]=="mihomo":g.setdefault("url","https://www.gstatic.com/generate_204")
-        cc.compile_template(w,t)
+    elif op in ("group_save","group_remove"):
+        from . import group_edit
+        group_edit.change(w,p,delete=op=="group_remove")
     elif op=="template_edit":
         t["name"]=label(p["name"])
         groups=p["groups"]; settings=p["settings"]
@@ -137,8 +123,10 @@ def edit(c,actor,rev,op,p):
         if scope=="policy" and any(p["group"] not in {g["name"] for g in v["base"]["proxy-groups"]} for v in templates.values() if v["policy"]==tmpl["policy"]):raise ValueError("部分客户端适配没有此策略组")
         url=p.get("url") or existing.get("url","")
         if not url.startswith("https://"):raise ValueError("需要 HTTPS 订阅地址")
+        schedule=sid not in w["sources"] or url!=existing.get("url")
         existing.update(name=label(p["name"]),scope=scope,url=url,template=p["template"],group=p["group"],managed=bool(p.get("managed")),interval=max(300,min(604800,int(p.get("interval",21600)))))
         w["sources"][sid]=existing
+        if schedule:c.execute("INSERT OR REPLACE INTO source_refresh_queue VALUES(?,?)",(sid,secrets.token_hex(12)))
     elif op=="resource_bind":
         name=label(p["name"]); fmt=p["format"]; beh=p["behavior"];url=p.get("url","")
         if fmt not in ("mrs","yaml") or beh not in ("classical","domain","ipcidr") or (fmt=="mrs" and beh=="classical"):raise ValueError("格式与行为不兼容")

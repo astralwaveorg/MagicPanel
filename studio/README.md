@@ -4,6 +4,7 @@
 
 ![订阅页面](docs/preview/订阅-桌面暗色.png)
 
+- [节点检测、分类策略与发布验收](docs/节点检测与发布验收.md)
 - [生产交付与四引擎兼容矩阵](docs/生产交付与兼容矩阵.md)
 - [用户任务与页面](docs/product.md)
 - [架构、数据与恢复](docs/architecture.md)

@@ -44,6 +44,7 @@ tmp/
 !/docs/开发文档.md
 !/docs/配置文档.md
 /studio/docs/**
+!/studio/docs/节点检测与发布验收.md
 !/studio/docs/preview/
 !/studio/docs/生产交付与兼容矩阵.md
 !/studio/docs/architecture.md

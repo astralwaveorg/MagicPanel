@@ -59,6 +59,6 @@ STUDIO_DEPLOY_SCOPE=studio bash studio/ops/deploy.sh
 
 OmniSub 只处理内网中的节点。逐字段相等的结果才能替代原节点；不相等时保留原 YAML，由对应引擎渲染。若 Surge 或 Shadowrocket 无法表达某个节点，本站沿用同平台、同客户端、同线路上一次已发布的整份配置和规则资源。有此情况时订阅页显示来源版本，HTTP 的 `X-Studio-Content-Release` 返回内容版本。新建组合没有历史配置时仍拒绝发布。客户端支持全新节点或规则不能从这个回退结果推断。
 
-公网入口 `https://v2.homehub.stream:8443` 与原 Studio 指向同一工作区。登录、订阅、远程资源及 Surge 的更新地址跟随访问域名。登录 Cookie 限本域；原账号可在新域名重新登录。
+正式部署和验收入口为 `https://v2.magichub.top:8443/`。已有 homehub 入口作为别名指向同一工作区。登录、订阅、远程资源及 Surge 的更新地址跟随访问域名。登录 Cookie 限本域；原账号可在新域名重新登录。
 
 旧版首发快照的来源绑定由同一构建的冻结目录恢复。升级后若已有工作区缺少来源归属，可在 NAS 的 Studio 发布目录运行 `bash ops/bind-sources.sh`。工具通过容器间的私有管道比对节点与策略组，不能唯一确定归属时停止；不会访问机场、发布订阅或改动草稿版本。后续基线同步随构建更新归属。
