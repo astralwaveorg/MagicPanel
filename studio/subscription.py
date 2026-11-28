@@ -1,4 +1,5 @@
 """Serve selected configurations only from a validated, immutable release."""
+from functools import lru_cache
 import json
 import re
 import secrets
@@ -22,11 +23,18 @@ def catalog(c,token,release=None):
     if release is None:row=c.execute("SELECT a.release,a.body FROM catalogs a JOIN live l ON l.release=a.release").fetchone()
     else:row=c.execute("SELECT release,body FROM catalogs WHERE release=?",(release,)).fetchone()
     if not row:raise HTTPException(404)
-    cat=json.loads(s.unseal(row[1]))
     extra=c.execute("SELECT body FROM client_catalogs WHERE release=?",(row[0],)).fetchone()
-    if extra:
-        data=json.loads(s.unseal(extra[0]));cat["deliveryProfiles"]=data["deliveryProfiles"];cat["targets"].update(data["targets"])
-    return row[0],cat
+    return row[0],_catalogue(row[1],extra[0] if extra else None)
+
+
+@lru_cache(maxsize=6)
+def _catalogue(body,client):
+    cat=json.loads(s.unseal(body))
+    if client:
+        data=json.loads(s.unseal(client));cat["deliveryProfiles"]=data["deliveryProfiles"];cat["targets"].update(data["targets"])
+    return cat
+
+
 def options(items,cat):
     opts={}
     for key,v in items:

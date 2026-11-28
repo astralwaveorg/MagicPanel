@@ -18,6 +18,8 @@ def backup():
             src.backup(dest)
             if dest.execute("PRAGMA quick_check").fetchone()[0]!="ok":raise RuntimeError("备份校验失败")
         (tmp/"studio.sqlite3").chmod(0o600)
+        from .recovery import verify
+        verify(tmp)
         tmp.rename(target)
     finally:
         if tmp.exists():shutil.rmtree(tmp)

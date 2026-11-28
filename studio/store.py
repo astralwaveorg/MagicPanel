@@ -18,8 +18,16 @@ DB = ROOT / "studio.sqlite3"
 
 DDL = """
 CREATE TABLE IF NOT EXISTS users(name TEXT PRIMARY KEY, salt TEXT NOT NULL, verifier TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS account_roles(name TEXT PRIMARY KEY,role TEXT NOT NULL CHECK(role IN ('admin','editor','publisher','reader')));
+CREATE TABLE IF NOT EXISTS schema_steps(version INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS publish_requests(actor TEXT NOT NULL, request TEXT NOT NULL, revision INTEGER NOT NULL, base INTEGER NOT NULL, release INTEGER NOT NULL,PRIMARY KEY(actor,request));
 CREATE TABLE IF NOT EXISTS sessions(digest TEXT PRIMARY KEY, user TEXT NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS draft(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, body BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS draft_history(revision INTEGER PRIMARY KEY,at INTEGER NOT NULL,body BLOB NOT NULL);
+CREATE TRIGGER IF NOT EXISTS retain_draft BEFORE UPDATE OF body ON draft WHEN OLD.revision!=NEW.revision BEGIN
+ INSERT OR IGNORE INTO draft_history VALUES(OLD.revision,unixepoch(),OLD.body);
+ DELETE FROM draft_history WHERE revision NOT IN (SELECT revision FROM draft_history ORDER BY revision DESC LIMIT 30);
+END;
 CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL, token BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS blobs(id TEXT PRIMARY KEY, body BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS releases(id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, at INTEGER NOT NULL, actor TEXT NOT NULL, manifest BLOB NOT NULL);
@@ -65,6 +73,11 @@ def init():
         c.executescript(DDL)
         from .converter import DDL as CONVERSIONS
         c.execute(CONVERSIONS)
+    with tx(True) as c:
+        if not c.execute("SELECT 1 FROM schema_steps WHERE version=1").fetchone():
+            # All existing Studio accounts had full permissions before this migration.
+            c.execute("INSERT OR IGNORE INTO account_roles SELECT name,'admin' FROM users")
+            c.execute("INSERT INTO schema_steps VALUES(1)")
     with sqlite3.connect(DB) as c:
         c.execute("PRAGMA journal_mode=WAL")
     DB.chmod(0o600)
@@ -89,10 +102,12 @@ def workspace(c):
         raise ValueError("尚未导入初始工作区")
     w=model.expand(json.loads(unseal(row[1])))
     routing.ensure(w)
-    return row[0],w
+    from .inventory import reconcile
+    return row[0],reconcile(w)
 
 def encode_workspace(w):
-    return seal(encode(model.pack(w)))
+    from .inventory import reconcile
+    return seal(encode(model.pack(reconcile(w))))
 
 def event(c, actor, message):
     c.execute("INSERT INTO events(at,actor,action) VALUES(?,?,?)", (int(time.time()), actor, message))
@@ -107,7 +122,9 @@ def read_blob(c, key):
     row = c.execute("SELECT body FROM blobs WHERE id=?", (key,)).fetchone()
     if not row:
         raise ValueError("发布资源缺失")
-    return unseal(row[0])
+    raw=unseal(row[0])
+    if digest(raw)!=key:raise ValueError("资源内容与发布指纹不符")
+    return raw
 
 def new_token(c, did):
     token = secrets.token_urlsafe(32)

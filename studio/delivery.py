@@ -48,17 +48,20 @@ def prepare(c,rid,cat):
             aid="client:"+pid+":"+eng;p["adapters"][eng]=aid;targets[aid]={}
             for net,ent in targets[tid].items():
                 extra=tuple(p.get("native_rules",{}).get(eng,[]))
-                k=(ent["config"],eng,extra,p["platform"])
+                mapping=p.get("node_adapters",{}).get(eng,{})
+                from .native_scope import apply
+                k=(ent["config"],eng,extra,p["platform"],tuple(sorted(mapping.items())))
                 if k not in cache:
-                    try:cache[k]=portable(c,ent,eng) if eng=="mihomo" else apple.build(c,cc.load(s.read_blob(c,ent["config"])),eng,extra,p["platform"])
+                    try:cache[k]=portable(c,ent,eng) if eng=="mihomo" else apple.build(c,apply(cc.load(s.read_blob(c,ent["config"])),mapping),eng,extra,p["platform"])
                     except (ValueError,KeyError,TypeError) as e:
-                        if extra:raise ValueError(p["name"]+" / "+eng+" · "+net+"："+str(e)) from None
-                        cache[k]={"error":str(e)[:150] if isinstance(e,ValueError) else "模板字段不完整","resources":[]}
+                        reason=str(e) if isinstance(e,ValueError) else "模板字段不完整"
+                        raise ValueError(f"{p['name']} / {eng} / {net}：{reason}") from None
                 targets[aid][net]=cache[k]
     win=profiles.get("platform-windows")
     if win and "mihomo" in win["adapters"]:
         for platform,label in (("linux","Linux"),("openwrt","OpenWrt")):
             pid="platform-"+platform;aid="client:"+platform+":mihomo"
+            if pid in profiles:continue
             profiles[pid]={"platform":platform,"name":label,"adapters":{"mihomo":aid},"policy":win["policy"]}
             targets[aid]={}
             for net,ent in targets[win["adapters"]["mihomo"]].items():
@@ -76,10 +79,11 @@ def protect_existing_outputs(c,previous,current):
         row=c.execute("SELECT body FROM client_catalogs WHERE release=?",(rid,)).fetchone()
         return json.loads(s.unseal(row[0])) if row else {}
     before,after=catalog(previous),catalog(current)
-    for pid,p in after.get("deliveryProfiles",{}).items():
-        prior=before.get("deliveryProfiles",{}).get(pid,{}).get("adapters",{})
+    for pid,p in before.get("deliveryProfiles",{}).items():
         for engine,tid in p["adapters"].items():
-            old=before.get("targets",{}).get(prior.get(engine),{})
-            for net,entry in after["targets"][tid].items():
-                if entry.get("error") and net in old and not old[net].get("error"):
-                    raise ValueError(f"{p['name']} / {engine} / {net}：{entry['error']}。已保留原发布")
+            next_tid=after.get("deliveryProfiles",{}).get(pid,{}).get("adapters",{}).get(engine)
+            outputs=after.get("targets",{}).get(next_tid,{})
+            for net,old in before.get("targets",{}).get(tid,{}).items():
+                new=outputs.get(net)
+                if not old.get("error") and (new is None or new.get("error")):
+                    raise ValueError(f"{p['name']} / {engine} / {net}：已使用的配置不再可用，保留原发布")

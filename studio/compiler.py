@@ -13,9 +13,39 @@ DUMP = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
 BUILTINS = {"DIRECT","REJECT","REJECT-DROP","PASS","COMPATIBLE","GLOBAL"}
 CID = re.compile(r"studio:([a-f0-9]{64})\Z")
 
+class _Loader(LOAD):
+    def construct_document(self,node):
+        active=set();sizes={}
+        def measure(n,depth):
+            if depth>100:raise ValueError("YAML 嵌套过深")
+            if isinstance(n,yaml.ScalarNode):return 1
+            k=id(n)
+            if k in active:raise ValueError("YAML 引用不能形成循环")
+            if k in sizes:return sizes[k]
+            active.add(k);size=1
+            children=(v for pair in n.value for v in pair) if isinstance(n,yaml.MappingNode) else iter(n.value)
+            for child in children:
+                size+=measure(child,depth+1)
+                if size>2000000:raise ValueError("YAML 展开后过大")
+            active.remove(k);sizes[k]=size;return size
+        measure(node,0)
+        return super().construct_document(node)
+
+    def construct_mapping(self,node,deep=False):
+        # Check literal keys before flattening: explicit overrides of YAML merge keys are valid.
+        seen=set()
+        for k,_ in node.value:
+            if k.tag=="tag:yaml.org,2002:merge":continue
+            if not isinstance(k,yaml.ScalarNode):raise ValueError("YAML 映射只接受普通字段名")
+            key=self.construct_object(k,deep=False)
+            if key in seen:raise ValueError(f"YAML 第 {k.start_mark.line+1} 行有重复字段")
+            seen.add(key)
+        return super().construct_mapping(node,deep)
+
 def load(text):
-    try:return yaml.load(text, Loader=LOAD)
-    except yaml.YAMLError as exc:
+    try:
+        return yaml.load(text,Loader=_Loader)
+    except (yaml.YAMLError,RecursionError) as exc:
         mark=getattr(exc,"problem_mark",None)
         raise ValueError("YAML 格式错误"+(f"（第 {mark.line+1} 行）" if mark else "")) from None
 
@@ -30,10 +60,32 @@ def rule_target(line):
 
 def compile_template(ws, template):
     cfg = copy.deepcopy(template["base"])
+    if not isinstance(cfg,dict):raise ValueError("模板配置须为 YAML 映射")
+    for label,key in (("节点","proxies"),("策略组","proxy-groups")):
+        rows=cfg.get(key,[])
+        if not isinstance(rows,list):raise ValueError(label+"须为列表")
+        for row in rows:
+            if not isinstance(row,dict) or any(not isinstance(row.get(k),str) or not row[k].strip() for k in ("name","type")):raise ValueError(label+"缺少名称或类型")
+            if key=="proxy-groups" and any(not isinstance(row.get(k,[]),list) or any(not isinstance(x,str) for x in row.get(k,[])) for k in ("proxies","use")):raise ValueError("策略组成员与来源须为名称列表")
+    for k in ("proxy-providers","rule-providers"):
+        section=cfg.get(k,{})
+        if not isinstance(section,dict) or any(not isinstance(name,str) or not isinstance(entry,dict) for name,entry in section.items()):raise ValueError("资源配置须按名称填写")
+    from .inventory import project
+    order=project(cfg,template,template["order"],ws)
     try:
-        lines = [template.get("resolved_rules",{}).get(rid,ws["rules"][rid]) for rid in template["order"]]
+        lines = [template.get("resolved_rules",{}).get(rid,ws["rules"][rid]) for rid in order]
     except KeyError:
         raise ValueError("引用了已删除的规则") from None
+    if any(not isinstance(l,str) for l in lines):raise ValueError("规则须为单行文本")
+    aliases={n:m["alias"] for n,m in template.get("identity",{}).get("node",{}).items() if m.get("alias") and not m.get("disabled")}
+    if aliases:
+        from .inventory import target
+        for n in cfg.get("proxies",[]):
+            n["name"]=aliases.get(n["name"],n["name"])
+            if n.get("dialer-proxy") in aliases:n["dialer-proxy"]=aliases[n["dialer-proxy"]]
+        for g in cfg.get("proxy-groups",[]):
+            if "proxies" in g:g["proxies"]=[aliases.get(x,x) for x in g["proxies"]]
+        lines=[target(l,rule_target(l),aliases[rule_target(l)]) if rule_target(l) in aliases else l for l in lines]
     if not lines or not lines[-1].startswith(("MATCH,","FINAL,")):
         raise ValueError("最后一条必须是 MATCH 兜底规则")
     if any(l.startswith(("MATCH,","FINAL,")) for l in lines[:-1]):
@@ -46,12 +98,14 @@ def compile_template(ws, template):
     proxies = [n["name"] for n in cfg.get("proxies",[])]
     groups = {g["name"]:g for g in cfg["proxy-groups"]}
     names = set(proxies) | set(groups) | BUILTINS
-    if len(proxies)!=len(set(proxies)) or len(groups)!=len(cfg["proxy-groups"]) or set(groups)&set(proxies):
+    if len(proxies)!=len(set(proxies)) or len(groups)!=len(cfg["proxy-groups"]) or set(groups)&set(proxies) or BUILTINS.intersection(set(groups)|set(proxies)):
         raise ValueError("节点或策略组重名")
     providers = cfg.get("proxy-providers",{})
     rule_sets = cfg.get("rule-providers",{})
     kinds={"DOMAIN","DOMAIN-SUFFIX","DOMAIN-KEYWORD","DOMAIN-REGEX","GEOSITE","GEOIP","IP-CIDR","IP-CIDR6","IP-SUFFIX","IP-ASN","SRC-GEOIP","SRC-IP-ASN","SRC-IP-CIDR","SRC-IP-SUFFIX","DST-PORT","SRC-PORT","IN-PORT","IN-TYPE","IN-USER","IN-NAME","PROCESS-PATH","PROCESS-PATH-REGEX","PROCESS-NAME","PROCESS-NAME-REGEX","NETWORK","DSCP","UID","RULE-SET","AND","OR","NOT","SUB-RULE","MATCH","FINAL","SCRIPT","PROTOCOL","USER-AGENT","URL-REGEX"}
+    from .rule_semantics import validate
     for line in lines:
+        validate(line)
         typ=line.partition(",")[0] if isinstance(line,str) else ""
         if typ not in kinds:raise ValueError("不支持的规则类型："+typ[:40])
         if typ not in ("FINAL","MATCH") and (len(line.split(","))<3 or not line.split(",")[1].strip()):raise ValueError("规则缺少匹配值或策略目标")
@@ -69,6 +123,8 @@ def compile_template(ws, template):
         if name in done:
             return
         g = groups[name]
+        if not g.get("proxies") and not g.get("use") and not g.get("include-all") and not g.get("include-all-proxies") and not g.get("include-all-providers"):
+            raise ValueError("策略组缺少候选成员："+name)
         for nxt in g.get("proxies",[]):
             if nxt not in names:
                 raise ValueError("组成员不存在："+name+" → "+nxt)
@@ -79,6 +135,19 @@ def compile_template(ws, template):
         done.add(name)
     for name in groups:
         visit(name,set())
+    chains={n["name"]:n["dialer-proxy"] for n in cfg.get("proxies",[]) if n.get("dialer-proxy")}
+    edges={k:list(v.get("proxies",[])) for k,v in groups.items()}
+    for k,v in chains.items():
+        if v not in names:raise ValueError("链式节点的上游不存在："+k)
+        edges[k]=[v]
+    if chains:
+        done.clear()
+        def chain(k,path):
+            if k in path:raise ValueError("节点和策略组构成循环引用："+k)
+            if k in done:return
+            for v in edges.get(k,[]):chain(v,path|{k})
+            done.add(k)
+        for k in edges:chain(k,set())
     resources = set()
     for section in (providers,rule_sets):
         for name,entry in section.items():
@@ -89,12 +158,12 @@ def compile_template(ws, template):
                 resources.add(m[1])
     return cfg,sorted(resources)
 
-def publish(c,actor,expected):
+def publish(c,actor,expected,force=False):
     rev,ws=s.workspace(c)
     if expected!=rev:
         raise ValueError("草稿已更新，请重新载入差异")
     active=c.execute("SELECT r.id,r.revision FROM live l JOIN releases r ON r.id=l.release").fetchone()
-    if active and active["revision"]==rev:
+    if not force and active and active["revision"]==rev:
         return active["id"]
     from .routing import effective
     manifests={}

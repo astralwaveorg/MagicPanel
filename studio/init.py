@@ -12,6 +12,7 @@ def initialize(c,user,password):
     salt=secrets.token_hex(16)
     verifier=hashlib.pbkdf2_hmac("sha256",password.encode(),bytes.fromhex(salt),600000).hex()
     c.execute("INSERT INTO users VALUES(?,?,?)",(user,salt,verifier))
+    c.execute("INSERT INTO account_roles VALUES(?,?)",(user,"admin"))
     w={"templates":{},"devices":{},"resources":{},"sources":{},"rules":{"r-final":"MATCH,默认出口"}}
     from .platforms import fresh
     fresh(w)

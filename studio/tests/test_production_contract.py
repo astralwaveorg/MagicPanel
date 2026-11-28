@@ -1,0 +1,115 @@
+import base64
+import os
+import secrets
+from uuid import uuid4
+from urllib.parse import urlunsplit
+
+import pytest
+from fastapi.testclient import TestClient
+
+from studio import api,apple,compiler as cc,ingress,inventory,native_scope,operations,recovery,service,store as s,subscription
+from studio.init import initialize
+
+@pytest.fixture
+def db(tmp_path,monkeypatch):
+    root=tmp_path/"active"
+    monkeypatch.setattr(s,"ROOT",root);monkeypatch.setattr(s,"DB",root/"studio.sqlite3");s.init()
+    password=secrets.token_urlsafe(28)
+    with s.tx(True) as c:initialize(c,"owner",password)
+    return password
+
+def sample_node(name):
+    return {"type":"trojan","server":"example.net","name":name,"port":443,"password":secrets.token_urlsafe(20)}
+
+def test_per_endpoint_credentials_and_pins_are_preserved():
+    auth=secrets.token_hex(8);encoded=auth+"%40%253A";pin=secrets.token_hex(32)
+    uri=urlunsplit(("hy2",encoded+"@a.example:8443","","sni=s.example&pinSHA256="+pin+"&insecure=1","A"))
+    convert=lambda p:cc.dump({"proxies":[{"type":"hysteria2","server":"a.example","port":8443,"auth":encoded,"name":"A"}]})
+    node,=ingress.checked_uris([uri],convert)
+    assert node["name"]=="A" and node["password"]==auth+"@%3A" and node["fingerprint"]==pin
+    assert node["skip-cert-verify"] and node["sni"]=="s.example"
+    for uri2 in (uri.replace("a.example","b.example"),uri.replace(auth,"wrong")):
+        with pytest.raises(ValueError):ingress.checked_uris([uri2],convert)
+
+def test_native_fails_closed_instead_of_rerouting_and_can_apply_explicit_replacement(db):
+    good=sample_node("usable");bad={**sample_node("unsupported"),"type":"vless","uuid":str(uuid4())}
+    cfg={"proxies":[bad,good],"proxy-groups":[{"name":"route","type":"select","proxies":["unsupported","usable"]}],"rules":["DOMAIN,example.net,unsupported","MATCH,route"]}
+    with s.tx(True) as c:
+        with pytest.raises(ValueError,match="VLESS"):apple.build(c,cfg,"surge5")
+        adapted=native_scope.apply(cfg,native_scope.parse("unsupported => usable"))
+        ent=apple.build(c,adapted,"surge5");text=s.read_blob(c,ent["config"]).decode()
+        assert "DOMAIN,example.net,usable" in text and "route = select, usable" in text and "REJECT" not in text
+        assert cfg["proxy-groups"][0]["proxies"]==["unsupported","usable"]
+        with pytest.raises(ValueError):native_scope.apply(cfg,{"unsupported":"missing"})
+
+def test_stable_identity_references_disable_atomicity_and_restore(db,tmp_path):
+    tid="platform-ios-stash";g="默认出口";key=None
+    with s.tx(True) as c:
+        rev=service.edit(c,"owner",1,"node_add",{"template":tid,"group":g,"node":sample_node("a")})
+        _,w=s.workspace(c);key=w["templates"][tid]["identity"]["node"]["a"]["id"]
+        rev=service.edit(c,"owner",rev,"node_change",{"template":tid,"id":key,"action":"rename","name":"b"})
+        _,w=s.workspace(c);t=w["templates"][tid];assert t["identity"]["node"]["b"]=={"id":key,"version":2}
+        assert inventory.references(w,tid,"b")["groups"]==[g]
+        rev=service.edit(c,"owner",rev,"node_change",{"template":tid,"id":key,"action":"toggle","enabled":False})
+        _,w=s.workspace(c);assert not cc.compile_template(w,w["templates"][tid])[0]["proxies"]
+    with pytest.raises(ValueError):
+        with s.tx(True) as c:service.edit(c,"owner",rev,"rule_batch",{"templates":[tid],"lines":["DOMAIN,example.org,DIRECT","IP-CIDR6,not-an-address,REJECT"]})
+    with s.tx(True) as c:
+        assert rev==s.workspace(c)[0] and c.execute("SELECT count(*) FROM draft_history").fetchone()[0]==3
+        assert operations.candidate(c,rev)["outputs"]>0
+        assert c.execute("SELECT release FROM live").fetchone()[0]==1 and c.execute("SELECT count(*) FROM releases").fetchone()[0]==1
+    info=recovery.snapshot(s.ROOT,tmp_path/"restored")
+    assert info["revision"]==rev and info["release"]==1 and info["objects"]>=1
+
+def test_access_publish_cas_replay_and_observer_secrets(db):
+    with TestClient(api.app,base_url=api.ORIGIN,headers={"X-Studio":"1"}) as h:
+        h.post("/api/login",json={"username":"owner","password":db}).raise_for_status()
+        reader=secrets.token_urlsafe(19)
+        h.post("/api/accounts/create",json={"name":"observer","password":reader,"role":"reader"}).raise_for_status()
+        assert h.post("/api/accounts/role",json={"user":"owner","role":"reader","expected":"admin"}).status_code==422
+        tid="platform-ios-stash"
+        r=h.post("/api/edit",json={"op":"rule_batch","revision":1,"data":{"templates":[tid],"lines":["DOMAIN,example.org,DIRECT"]}});r.raise_for_status()
+        body={"revision":2,"expected":1,"request":str(uuid4())}
+        h.post("/api/candidate",json={"revision":2}).raise_for_status()
+        assert h.get("/api/status").json()["release"]==1
+        assert h.post("/api/release",json=body).json()=={"release":2}
+        assert h.post("/api/release",json=body).json()=={"release":2}
+        assert h.post("/api/release",json={**body,"request":str(uuid4())}).status_code==422
+        h.post("/api/drafts/restore",json={"revision":1,"expected":2}).raise_for_status()
+        assert h.get("/api/status").json()["release"]==2
+        h.post("/api/logout",json={}).raise_for_status()
+        h.post("/api/login",json={"username":"observer","password":reader}).raise_for_status()
+        assert h.get("/api/state").json()["role"]=="reader"
+        for url in ("/api/subscription","/api/templates/"+tid+"/yaml","/api/devices/d/link","/api/conversions"):
+            assert h.get(url).status_code==403
+        assert h.post("/api/edit",json={}).status_code==403 and h.post("/api/release",json=body).status_code==403
+        assert h.get("/api/status").json()["accounts"]==[]
+
+
+def test_distinct_routing_dialects_and_surge_wireguard(db):
+    key=lambda:base64.b64encode(os.urandom(32)).decode()
+    n={"type":"wireguard","server":"example.net","port":51820,"name":"tunnel","private-key":key(),"public-key":key(),"ip":"10.7.0.2","mtu":1280}
+    cfg={"proxies":[n],"proxy-groups":[{"name":"route","type":"select","proxies":["tunnel"]}],"rules":["DST-PORT,443,route","MATCH,DIRECT"]}
+    with s.tx(True) as c:
+        for eng in ("surge","surge5","shadowrocket"):
+            e=apple.build(c,cfg,eng,platform="ios");out=s.read_blob(c,e["config"]).decode()
+            assert n["private-key"] in out and n["public-key"] in out and out.strip().endswith("FINAL,DIRECT")
+            assert ("[WireGuard wg-" in out)==(eng!="shadowrocket")
+            assert ("DST-PORT,443,route" if eng=="shadowrocket" else "DEST-PORT,443,route") in out
+
+
+def test_port_ranges_and_protected_credential_shape():
+    from studio.dialects import normalize
+    n={"type":"hysteria2","name":"hop","server":"example.net","ports":"20000:21000","password":secrets.token_urlsafe(20)}
+    norm=normalize(n,"stash");assert norm["port"]==20000 and norm["ports"]=="20000-21000"
+    assert "port-hopping=20000-21000" in apple.node(norm,"surge")
+    for field in ("0-4","65536","50-10"):
+        with pytest.raises(ValueError):normalize({**n,"ports":field},"mihomo")
+
+
+def test_yaml_rejects_ambiguous_credentials_and_recursive_aliases():
+    with pytest.raises(ValueError,match="重复字段"):
+        cc.load("proxies: [{name: local, password: alpha, password: beta}]")
+    with pytest.raises(ValueError,match="循环"):
+        cc.load("x: &loop [*loop]")
+    assert cc.load("x: &defaults {port: 443}\ny: {<<: *defaults, port: 80}")["y"]["port"]==80

@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Request, Depends
 from fastapi.responses import JSONResponse, Response, FileResponse
 from fastapi.staticfiles import StaticFiles
-from . import compiler as cc, store as s, service
+from . import compiler as cc, store as s, service, access
 
 ORIGIN=os.environ.get("STUDIO_ORIGIN","https://v2.magichub.top:8443").rstrip("/")
 COOKIE="studio_session"
@@ -28,9 +28,9 @@ def tick():
         if row["enabled"] and draft and row["failed_revision"]!=draft[0]:
             c.execute("SAVEPOINT candidate")
             try: cc.publish(c,"自动发布",draft[0])
-            except (KeyError,ValueError,TypeError):
+            except (KeyError,ValueError,TypeError) as e:
                 c.execute("ROLLBACK TO candidate")
-                c.execute("UPDATE automation SET failed_revision=?,error='候选校验失败，请检查发布预览'",(draft[0],))
+                c.execute("UPDATE automation SET failed_revision=?,error=?",(draft[0],str(e)[:240] if isinstance(e,ValueError) else "候选配置缺少必需字段"))
             else:c.execute("UPDATE automation SET failed_revision=NULL,error=''")
             c.execute("RELEASE candidate")
 async def worker():
@@ -42,6 +42,8 @@ async def worker():
             await asyncio.to_thread(tick)
             from .maintenance import backup
             await asyncio.to_thread(backup)
+            from .telemetry import alert
+            await asyncio.to_thread(alert)
         except Exception:
             import logging
             logging.getLogger(__name__).error("自动任务未完成，稍后重试")
@@ -58,7 +60,11 @@ async def protect(req,call):
     if req.method not in ("GET","HEAD","OPTIONS"):
         if req.headers.get("origin") not in (None,ORIGIN) or req.headers.get("x-studio")!="1":
             return JSONResponse({"detail":"请求来源无效"},403)
-        if int(req.headers.get("content-length") or 0)>4_000_000:
+        length=req.headers.get("content-length","0")
+        if not length.isascii() or not length.isdigit():return JSONResponse({"detail":"请求长度无效"},400)
+        if req.headers.get("transfer-encoding") and not req.headers.get("content-length"):
+            return JSONResponse({"detail":"请提供请求长度"},411)
+        if len(length)>9 or int(length)>4_000_000:
             return JSONResponse({"detail":"请求过大"},413)
     resp=await call(req)
     resp.headers["Cache-Control"]="no-store"
@@ -74,7 +80,8 @@ def actor(req:Request):
     token=req.cookies.get(COOKIE,"")
     with s.tx() as c:
         row=c.execute("SELECT user FROM sessions WHERE digest=? AND expires>?",(s.digest(token.encode()),time.time())).fetchone()
-    if not row:raise HTTPException(401,"请登录")
+        if not row:raise HTTPException(401,"请登录")
+        access.check(c,row[0],req.method,req.url.path.removeprefix("/api/"))
     return row[0]
 @app.get("/healthz")
 def health():
@@ -108,13 +115,15 @@ def logout(req:Request,user=Depends(actor)):
     resp=JSONResponse({});resp.delete_cookie(COOKIE);return resp
 @app.get("/api/state")
 def state(user=Depends(actor)):
-    with s.tx() as c:return dict(user=user,**service.summary(c))
+    with s.tx() as c:return dict(user=user,role=access.role(c,user),**service.summary(c))
 @app.get("/api/templates/{tid}")
 def template(tid:str,network:str="default",user=Depends(actor)):
     from .routing import effective
     with s.tx() as c:
         _,w=s.workspace(c)
-        return service.template_detail(effective(w,w["templates"][tid],network))
+        view=service.template_detail(effective(w,w["templates"][tid],network),w,tid)
+        if access.role(c,user) not in ("admin","editor"):view["settings"]={}
+        return view
 @app.get("/api/resources/{name}")
 def resource(name:str,user=Depends(actor)):
     with s.tx() as c:
@@ -122,10 +131,26 @@ def resource(name:str,user=Depends(actor)):
         return {"content":s.read_blob(c,item["blob"]).decode() if item["format"]=="yaml" else None}
 @app.post("/api/edit")
 def edit(body:dict,user=Depends(actor)):
-    with s.tx(True) as c:return {"revision":service.edit(c,user,body["revision"],body["op"],body["data"])}
+    with s.tx(True) as c:
+        revision=service.edit(c,user,body["revision"],body["op"],body["data"])
+        access.hold_for_review(c,user)
+        return {"revision":revision}
 @app.post("/api/release")
 def release(body:dict,user=Depends(actor)):
-    with s.tx(True) as c:return {"release":cc.publish(c,user,body["revision"])}
+    with s.tx(True) as c:
+        import uuid
+        try:key=str(uuid.UUID(body["request"]))
+        except (ValueError,TypeError,KeyError,AttributeError):raise ValueError("发布请求缺少唯一标识") from None
+        rev=body["revision"];base=body["expected"]
+        done=c.execute("SELECT revision,base,release FROM publish_requests WHERE actor=? AND request=?",(user,key)).fetchone()
+        if done:
+            if (rev,base)!=tuple(done)[:2]:raise ValueError("该标识已用于另一次发布")
+            return {"release":done[2]}
+        active=c.execute("SELECT release FROM live").fetchone()
+        if base!=(active[0] if active else 0):raise ValueError("生效版本已变化，请重新审阅")
+        rid=cc.publish(c,user,rev)
+        c.execute("INSERT INTO publish_requests VALUES(?,?,?,?,?)",(user,key,rev,base,rid))
+        return {"release":rid}
 @app.post("/api/automation")
 def automation(body:dict,user=Depends(actor)):
     with s.tx(True) as c:
@@ -261,14 +286,16 @@ def subscription_config(token:str,req:Request):
         entry,opts,name=subs.options(req.query_params.multi_items(),cat)
         root=ORIGIN+"/sub/"+token
         conf=entry.get("format")=="conf"
-        data=s.read_blob(c,entry["config"])
         if conf:
+            data=s.read_blob(c,entry["config"])
             from .apple import MARK
             from urllib.parse import urlencode
             value=data.decode().replace(MARK+"/",f"{root}/r/{rid}/").replace("{FEED_HOST}",urlsplit(ORIGIN).hostname)
             if opts["_engine"] in ("surge","surge5"):value="#!MANAGED-CONFIG "+root+"?"+urlencode(req.query_params.multi_items())+" interval=86400\n"+value
             raw=value.encode()
-        else:raw=subs.render(data,root,rid,opts)
+        else:
+            from .serve_cache import get
+            raw=get(entry,rid,root,opts,lambda:subs.render(s.read_blob(c,entry["config"]),root,rid,opts))
     resp=raw_response(req,raw,"text/plain" if conf else "text/yaml")
     resp.headers["Content-Disposition"]=subs.disposition(name,"conf" if conf else "yaml")
     resp.headers["X-Studio-Release"]=str(rid)
@@ -342,9 +369,105 @@ def repo_commit(body:dict,user=Depends(actor)):
 @app.post("/api/rule-repo/apply")
 def repo_apply(body:dict,user=Depends(actor)):
     remote=rr.file(body["name"])
-    with s.tx(True) as c:return rr.apply(c,user,body,remote)
+    with s.tx(True) as c:
+        result=rr.apply(c,user,body,remote);access.hold_for_review(c,user);return result
 
 @app.get("/api/released-rules")
 def released_rules(profile:str,engine:str,network:str="default",asset:str="",offset:int=0,user=Depends(actor)):
     from .rule_view import inspect
     with s.tx() as c:return inspect(c,profile,engine,network,asset,offset)
+
+@app.get("/api/status")
+def runtime_status(user=Depends(actor)):
+    from .operations import status
+    with s.tx() as c:return status(c,user)
+
+
+@app.post("/api/candidate")
+def inspect_candidate(body:dict,user=Depends(actor)):
+    from .operations import candidate
+    # Take a consistent snapshot without holding the live SQLite writer during core checks.
+    import sqlite3,tempfile
+    with tempfile.TemporaryDirectory() as directory:
+        with sqlite3.connect(Path(directory)/"candidate.db") as copy:
+            copy.row_factory=sqlite3.Row
+            with s.tx() as c:c.backup(copy)
+            return candidate(copy,body["revision"])
+
+
+@app.post("/api/accounts/role")
+def grant_role(body:dict,user=Depends(actor)):
+    with s.tx(True) as c:access.grant(c,user,body["user"],body["role"],body["expected"])
+    return {"ok":True}
+
+
+@app.get("/api/inventory/refs")
+def asset_references(template:str,kind:str,id:str,user=Depends(actor)):
+    from . import inventory
+    with s.tx() as c:
+        _,w=s.workspace(c)
+        if kind=="rule":return inventory.rule_refs(w,id)
+        if kind!="node":raise ValueError("资源类型无效")
+        n,_=inventory.node_row(w,template,id)
+        return inventory.references(w,template,n["name"])
+
+
+@app.get("/api/inventory/rules")
+def inventory_rules(template:str,network:str="default",user=Depends(actor)):
+    from . import routing,inventory
+    with s.tx() as c:
+        rev,w=s.workspace(c);t=routing.effective(w,w["templates"][template],network)
+        return {"revision":rev,"conflicts":inventory.conflicts(w,t),"lines":[t.get("resolved_rules",{}).get(r,w["rules"][r]) for r in t["order"] if not w.get("rule_state",{}).get(r,{}).get("disabled")]}
+
+
+@app.post("/api/inventory/node")
+def export_node(body:dict,user=Depends(actor)):
+    from . import inventory
+    with s.tx(True) as c:
+        _,w=s.workspace(c);n,meta=inventory.node_row(w,body["template"],body["id"])
+        s.event(c,user,"查看单个节点配置")
+        return {"yaml":cc.dump({"proxies":[n]}),"version":meta["version"]}
+
+
+@app.get("/api/inventory/compat")
+def compatibility(profile:str,engine:str,network:str="default",user=Depends(actor)):
+    from . import routing,rule_view,native_scope
+    with s.tx() as c:
+        rev,w=s.workspace(c);p=w["profiles"][profile]
+        if engine not in rule_view.engines(p["platform"]):raise ValueError("平台没有此客户端")
+        t=w["templates"][p["adapters"].get("stash") or p["adapters"]["mihomo"]]
+        cfg,_=cc.compile_template(w,routing.effective(w,t,network))
+        m=p.get("node_adapters",{}).get(engine,{})
+        return {"revision":rev,"mapping":m,**native_scope.issues(cfg,engine)}
+
+
+@app.post("/api/drafts/restore")
+def restore_draft(body:dict,user=Depends(actor)):
+    with s.tx(True) as c:
+        rev,w=s.workspace(c)
+        if rev!=body["expected"]:raise ValueError("草稿已变化，请刷新")
+        old=c.execute("SELECT body FROM draft_history WHERE revision=?",(body["revision"],)).fetchone()
+        if not old:raise ValueError("历史草稿不存在")
+        c.execute("UPDATE draft SET body=?,revision=?",(old[0],rev+1))
+        c.execute("UPDATE automation SET enabled=0")
+        s.event(c,user,"恢复草稿 "+str(body["revision"])+"；自动发布已暂停")
+    return {"revision":rev+1}
+
+
+@app.post("/api/accounts/create")
+def create_account(body:dict,user=Depends(actor)):
+    name=service.label(body["name"]);pw=body.get("password");r=body.get("role","reader")
+    if not isinstance(pw,str) or not 14<=len(pw)<=512 or r not in access.ROLES:raise ValueError("请选择角色，密码须为 14–512 个字符")
+    salt=secrets.token_hex(16);verifier=hashlib.pbkdf2_hmac("sha256",pw.encode(),bytes.fromhex(salt),600000).hex()
+    with s.tx(True) as c:
+        if c.execute("SELECT 1 FROM users WHERE name=?",(name,)).fetchone():raise ValueError("该账号已存在")
+        c.execute("INSERT INTO users VALUES(?,?,?)",(name,salt,verifier))
+        c.execute("INSERT INTO account_roles VALUES(?,?)",(name,r));s.event(c,user,"创建账号："+name)
+    return {"ok":True}
+
+
+@app.get("/api/metrics")
+def metrics(user=Depends(actor)):
+    from .telemetry import signals
+    with s.tx() as c:values=signals(c)
+    return Response("".join(f"studio_{k} {v}\n" for k,v in values.items()),media_type="text/plain")

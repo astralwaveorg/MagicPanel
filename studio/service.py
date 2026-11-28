@@ -2,7 +2,7 @@
 import copy
 import json
 import secrets
-from . import model
+from . import model, inventory
 from . import compiler as cc, store as s
 
 def uid(prefix): return prefix+secrets.token_hex(10)
@@ -15,30 +15,59 @@ def label(value):
 def summary(c):
     rev,w=s.workspace(c)
     live=c.execute("SELECT r.id,r.revision FROM releases r JOIN live l ON r.id=l.release").fetchone()
+    checks={r["key"]:r for r in c.execute("SELECT key,at,error FROM checks WHERE kind='source'")}
     return dict(revision=rev,live=dict(live) if live else None,origin=w.get("origin_build"),
         networks=w["networks"],profiles=w.get("profiles",{}),policies=w["policies"],pool_count=len({n["name"] for t in w["templates"].values() for n in t["base"].get("proxies",[])}),
         templates=[dict(id=k,policy=t["policy"],name=t["name"],engine=t["engine"],platform=t["platform"],rules=len(t["order"]),
                         nodes=len(t["base"].get("proxies",[])),groups=[g["name"] for g in t["base"].get("proxy-groups",[])]) for k,t in w["templates"].items()],
         devices=[dict(id=k,**d) for k,d in w["devices"].items()],
-        rules=w["rules"],resources=[{"name":k,"format":r["format"],"behavior":r["behavior"],"kind":r.get("kind","inline"),"repo_sha":r.get("repo_sha"),"managed":bool(r.get("managed")),"remote":bool(r.get("url"))} for k,r in w["resources"].items()],
-        sources=[{"id":k,**{x:v.get(x) for x in ("name","managed","snapshot_count","last_success","issue","interval","template","group","scope")}} for k,v in w["sources"].items()],
+        rule_state=w.get("rule_state",{}),rules=w["rules"],resources=[{"name":k,"format":r["format"],"behavior":r["behavior"],"kind":r.get("kind","inline"),"repo_sha":r.get("repo_sha"),"managed":bool(r.get("managed")),"remote":bool(r.get("url"))} for k,r in w["resources"].items()],
+        sources=[{"id":k,**{x:v.get(x) for x in ("name","managed","snapshot_count","interval","template","group","scope")}, "checked":checks[k]["at"] if k in checks else None,"issue":checks[k]["error"] if k in checks else ""} for k,v in w["sources"].items()],
         releases=[dict(r) for r in c.execute("SELECT id,revision,at,actor,EXISTS(SELECT 1 FROM catalogs WHERE catalogs.release=releases.id) AS unified FROM releases ORDER BY id DESC LIMIT 30")],
         auto=dict(c.execute("SELECT enabled,error FROM automation").fetchone()))
 
-def template_detail(t):
+def template_detail(t,w=None,tid=None):
+    owned=inventory.owners(w,tid) if w else {}
     # Node credentials are deliberately separate from frequently edited target settings.
     return dict(name=t["name"],engine=t["engine"],platform=t["platform"],order=t["order"],resolved_rules=t.get("resolved_rules",{}),
-                groups=t["base"].get("proxy-groups",[]),nodes=[{"name":n["name"],"type":n["type"]} for n in t["base"].get("proxies",[])],
+                groups=t["base"].get("proxy-groups",[]),nodes=[{"name":n["name"],"type":n["type"],**t.get("identity",{}).get("node",{}).get(n["name"],{}),"source":owned.get(n["name"],("",""))[1]} for n in t["base"].get("proxies",[])],
                 settings={k:v for k,v in t["base"].items() if k not in ("proxy-groups","proxies","proxy-providers","rule-providers","rules")})
 
 def edit(c,actor,rev,op,p):
     old,w=s.workspace(c)
     if rev!=old: raise ValueError("草稿已变化，请刷新后重试")
+    previous=copy.deepcopy(w)
     templates=w["templates"]; rules=w["rules"]; devices=w["devices"]
     t=templates.get(p.get("template"))
     if op in ("template_edit","node_add","node_remove","node_batch","rule_order","device_save") and t is None:
         raise ValueError("请选择有效模板")
-    if op=="network_save":
+    if op=="node_change":
+        if p.get("action")=="replace" and "yaml" in p:
+            rows=cc.load(p["yaml"])
+            if not isinstance(rows,dict) or not isinstance(rows.get("proxies"),list) or len(rows["proxies"])!=1:raise ValueError("请提供仅含一个节点的 proxies 列表")
+            p={**p,"node":rows["proxies"][0]}
+        inventory.node_change(w,p["template"],p)
+        from .routing import effective
+        for network in w["networks"]:cc.compile_template(w,effective(w,t,network))
+    elif op=="rule_toggle":
+        rid=p["id"]
+        if rid not in rules or rules[rid].startswith(("MATCH,","FINAL,")) or type(p.get("enabled"))!=bool:raise ValueError("兜底规则不能停用，或规则状态无效")
+        w.setdefault("rule_state",{}).setdefault(rid,{})["disabled"]=not p["enabled"]
+    elif op=="rule_batch":
+        lines=p.get("lines");selected=p.get("templates")
+        if not isinstance(lines,list) or not 1<=len(lines)<=500 or not selected or set(selected)-templates.keys():raise ValueError("请选择模板，每次导入 1–500 条规则")
+        if any(not isinstance(l,str) or len(l)>1500 or any(x in l for x in ("\n","\r","\0")) or l.startswith(("MATCH,","FINAL,")) for l in lines):raise ValueError("批量导入仅接受单行匹配规则，兜底保留在末尾")
+        if len(set(lines))!=len(lines) or any(rules[r] in lines for k in selected for r in templates[k]["order"]):raise ValueError("导入中存在重复规则，草稿未改变")
+        ids=[uid("r") for _ in lines];rules.update(zip(ids,lines));rest=set(selected)
+        for pid,policy in w["policies"].items():
+            scope={k for k,tmp in templates.items() if tmp["policy"]==pid}
+            if scope and scope<=rest:
+                order=policy["order"][:];order[-1:-1]=ids;model.change_order(w,pid,order);rest-=scope
+        for k in rest:templates[k]["order"][-1:-1]=ids
+        for k in selected:
+            cc.compile_template(w,templates[k])
+            if any(i["id"] in ids or i["earlier"] in ids for i in inventory.conflicts(w,templates[k])):raise ValueError("导入条件与已有规则冲突")
+    elif op=="network_save":
         from .routing import save
         save(w,p)
     elif op=="profile_copy":
@@ -50,13 +79,13 @@ def edit(c,actor,rev,op,p):
         name=label(p["name"]); prev=p.get("original")
         g=next((g for g in groups if g["name"]==prev),None) if prev else None
         if prev and not g:raise ValueError("原策略组不存在")
-        if prev and name!=prev:raise ValueError("已引用的策略组名称不可在此更改")
+        if prev and name!=prev:inventory.rename_group(w,t,p["template"],prev,name);g["name"]=name
         if not prev and any(g["name"]==name for g in groups):raise ValueError("组名重复")
         typ=p["type"]; members=p["members"]
         if typ not in ("select","fallback","url-test","load-balance","relay"):raise ValueError("不支持的组类型")
         if not isinstance(members,list) or len(set(members))!=len(members) or not (members or (g or {}).get("use")):raise ValueError("请指定不重复的候选成员")
         if not g:g={"name":name};groups.append(g)
-        g.update(type=typ,proxies=members)
+        g.update(type=typ,proxies=[name if prev and x==prev else x for x in members])
         if typ in ("fallback","url-test","load-balance"):
             g.setdefault("interval",600)
             if t["engine"]=="mihomo":g.setdefault("url","https://www.gstatic.com/generate_204")
@@ -146,6 +175,8 @@ def edit(c,actor,rev,op,p):
                     order=pol["order"].copy();order.insert(0 if p.get("first") else max(0,len(order)-1),rid)
                     model.change_order(w,pid,order);rest-=target_ids
             for k in rest:templates[k]["order"].insert(0 if p.get("first") else max(0,len(templates[k]["order"])-1),rid)
+        if rid in rules and rules[rid]!=line:
+            for tmp in templates.values():tmp.get("resolved_rules",{}).pop(rid,None)
         rules[rid]=line
         for tmp in templates.values():
             if rid in tmp["order"]: cc.compile_template(w,tmp)
@@ -159,6 +190,8 @@ def edit(c,actor,rev,op,p):
             cfg=net["rules"];cfg.get("targets",{}).pop(rid,None)
             for k in ("first","omit"):
                 if k in cfg:cfg[k]=[v for v in cfg[k] if v!=rid]
+        w.get("rule_state",{}).pop(rid,None)
+        for tmp in templates.values():tmp.get("resolved_rules",{}).pop(rid,None)
         del rules[rid]
     elif op=="policy_nodes":
         pid=p["policy"];group=p["group"];variants=p["variants"]
@@ -182,7 +215,10 @@ def edit(c,actor,rev,op,p):
             t["base"].setdefault("proxies",[]).append(n); members.setdefault("proxies",[]).append(name)
         cc.compile_template(w,t)
     elif op=="node_remove":
-        name=p["name"]; t["base"]["proxies"]=[n for n in t["base"]["proxies"] if n["name"]!=name]
+        name=p["name"]
+        if name in inventory.owners(w,p["template"]):raise ValueError("请在订阅来源中维护此节点")
+        if any(inventory.references(w,p["template"],name)[k] for k in ("rules","networks","chains")):raise ValueError("节点仍被规则、线路或链式节点引用")
+        t["base"]["proxies"]=[n for n in t["base"]["proxies"] if n["name"]!=name]
         for g in t["base"]["proxy-groups"]:
             if "proxies" in g: g["proxies"]=[x for x in g["proxies"] if x!=name]
         cc.compile_template(w,t)
@@ -197,6 +233,17 @@ def edit(c,actor,rev,op,p):
     elif op=="device_rotate":
         if p["id"] not in devices: raise ValueError("设备不存在")
         s.new_token(c,p["id"])
+    elif op=="native_nodes":
+        from . import native_scope,rule_view
+        profile=w["profiles"][p["profile"]];engine=p["engine"]
+        if engine not in rule_view.engines(profile["platform"]):raise ValueError("平台没有此客户端")
+        base=templates[profile["adapters"].get("stash") or profile["adapters"]["mihomo"]]
+        mapping=native_scope.parse(p["content"])
+        cfg,_=cc.compile_template(w,base)
+        native_scope.apply(cfg,mapping)
+        health=native_scope.issues(cfg,engine)
+        if set(mapping.values())-set(health["available"]):raise ValueError("替代节点也不受此客户端支持")
+        profile.setdefault("node_adapters",{})[engine]=mapping
     elif op=="native_rules":
         from . import rule_view
         profile=w["profiles"].get(p.get("profile"))
@@ -205,13 +252,25 @@ def edit(c,actor,rev,op,p):
         base=templates[profile["adapters"].get("stash") or profile["adapters"]["mihomo"]]
         names={"DIRECT","REJECT",*(g["name"] for g in base["base"]["proxy-groups"])}
         profile.setdefault("native_rules",{})[engine]=rule_view.native_lines(p["content"],engine,names)
+    elif op=="source_detach":
+        src=w["sources"].get(p["id"])
+        if not src:raise ValueError("来源不存在")
+        # Keep its last nodes as independent records and preserve all references.
+        del w["sources"][p["id"]]
+    elif op=="resource_remove":
+        name=p["name"]
+        if name not in w["resources"]:raise ValueError("规则资源不存在")
+        used=[tmp["name"] for tmp in templates.values() if any(rules[r].startswith("RULE-SET,"+name+",") for r in tmp["order"])]
+        if used:raise ValueError("仍有模板引用该规则集："+", ".join(used))
+        for tmp in templates.values():tmp["base"].get("rule-providers",{}).pop(name,None)
+        del w["resources"][name]
     elif op=="resource_edit":
         name=label(p["name"]); text=p["content"]
         if not isinstance(text,str) or len(text)>1000000: raise ValueError("规则资源太大")
         data=cc.load(text)
         if not isinstance(data,dict) or not isinstance(data.get("payload"),list) or not all(isinstance(x,str) for x in data["payload"]): raise ValueError("资源须包含 payload 字符串列表")
         oldres=w["resources"].get(name)
-        if oldres and oldres.get("kind")=="repo":raise ValueError("仓库规则请在 magic-sets 中编辑，再应用到草稿")
+        if oldres and oldres.get("kind")=="repo":raise ValueError("仓库规则请在「自维护规则 → 仓库规则集」中编辑，再应用到草稿")
         if not oldres or oldres["format"]!="yaml": raise ValueError("仅支持编辑已有 YAML 规则资源")
         key=s.put_blob(c,text.encode())
         for tt in templates.values():
@@ -219,6 +278,7 @@ def edit(c,actor,rev,op,p):
             if entry:entry["url"]="studio:"+key
         oldres.update(blob=key,kind="inline",url="")
     else: raise ValueError("未知操作")
+    inventory.reconcile(w,previous)
     c.execute("UPDATE draft SET revision=?,body=? WHERE id=1",(old+1,s.encode_workspace(w)))
     s.event(c,actor,op)
     return old+1

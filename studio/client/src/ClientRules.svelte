@@ -18,7 +18,7 @@
  <div class="filters"><label>查看平台<select aria-label="查看平台" value={profile} onchange={e=>pick(e.currentTarget.value)} disabled={editing}>{#each entries(workspace.profiles) as [k,p]}<option value={k}>{p.name}</option>{/each}</select></label>
  <label>输出格式<select aria-label="输出格式" bind:value={engine} onchange={reset} disabled={editing}>{#each opts as k}<option value={k}>{engineNames[k]}</option>{/each}</select></label>
  <label>查看线路<select aria-label="查看线路" bind:value={net} onchange={reset} disabled={editing}>{#each entries(workspace.networks) as [k,n]}<option value={k}>{n.name}</option>{/each}</select></label></div>
- {#if native&&!editing}<button onclick={edit}>编辑此客户端的专属规则</button>{/if}
+ {#if native&&!editing&&['admin','editor'].includes(workspace.role)}<button onclick={edit}>编辑此客户端的专属规则</button>{/if}
  {#if editing}<div class="review-block"><label>{engineNames[engine]} 专属规则<textarea rows="6" bind:value={draft} disabled={saving} placeholder="DOMAIN-SUFFIX,example.com,DIRECT"></textarea></label>
  <p>每行填写「类型,匹配值,去向」，可用域名、关键词、IP 网段和 {engine==='shadowrocket'?'DST-PORT':'DEST-PORT'}。发布后优先于共享规则，作用于此模板下该客户端的所有线路。</p>
  <div class="actions"><button class="solid" disabled={saving} onclick={save}>保存到草稿</button><button disabled={saving} onclick={()=>editing=false}>取消</button></div></div>{/if}

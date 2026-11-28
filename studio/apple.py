@@ -18,6 +18,7 @@ def scalar(v):
 def node(n,kind):
     from .dialects import hy2_secret
     sr=kind=="shadowrocket"; typ=n["type"];transport=n.get("network","tcp")
+    if transport=="ws" and typ not in ("vless","vmess","trojan"):raise ValueError("此协议的 WebSocket 传输未适配")
     if n.get("reality-opts") and typ!="vless":raise ValueError("此协议的 Reality 握手未经目标验证")
     if transport not in ("ws","tcp","") or n.get("dialer-proxy"):raise ValueError("不支持此传输方式")
     if any(n.get(k) for k in ("ech-opts","reality-config","private-key-passphrase","certificate","name-cert-verify","smux","packet-addr","realm-opts","ip-version-required")):
@@ -27,28 +28,57 @@ def node(n,kind):
     args=[typ,scalar(n["server"]),str(int(n["port"]))]
     def opt(k,v):
         if v is not None and v!="":args.append(k+"="+scalar(v))
+    if typ=="wireguard" and not sr:
+        from .wireguard import section
+        return section(n)[0]
     if typ=="ss":
-        if n.get("plugin"):raise ValueError("不支持此插件")
+        if n.get("plugin"):
+            o=n.get("plugin-opts",{})
+            if n["plugin"]=="shadow-tls" and not sr:
+                if set(o)-{"version","host","password","skip-cert-verify"} or o.get("skip-cert-verify") or o.get("version",2) not in (2,3) or not o.get("password") or (o.get("version")==3 and not o.get("host")):
+                    raise ValueError("此 Shadow TLS 参数不能等价表达")
+                opt("shadow-tls-version",o.get("version",2));opt("shadow-tls-password",o["password"]);opt("shadow-tls-sni",o.get("host"))
+            else:
+                if n["plugin"] not in ("obfs","simple-obfs") or o.get("mode") not in ("http","tls") or set(o)-{"mode","host","path"}:raise ValueError("不支持此 Shadowsocks 插件配置")
+                opt("obfs",o["mode"]);opt("obfs-host",o.get("host"));opt("obfs-uri",o.get("path"))
         opt("method" if sr else "encrypt-method",n["cipher"]);opt("password",n["password"])
     elif typ in ("vmess","vless"):
         if typ=="vless" and kind=="surge5":raise ValueError("VLESS 需要 Surge 6")
         if typ=="vmess" and int(n.get("alterId",0))!=0:raise ValueError("不支持旧 VMess 握手")
+        if typ=="vmess" and not sr:
+            opt("vmess-aead",True)
+            cipher=n.get("cipher","auto")
+            if cipher not in ("auto","aes-128-gcm","chacha20-ietf-poly1305"):raise ValueError("不支持此 VMess 加密算法")
+            if cipher!="auto":opt("encrypt-method",cipher)
         if typ=="vless" and n.get("encryption") not in (None,"","none"):opt("encryption",n["encryption"])
         opt("password" if sr else "username",n["uuid"]);opt("tls",n.get("tls"));opt("flow",n.get("flow"))
         reality=n.get("reality-opts")
         if reality:
-            if sr or reality.get("support-x25519mlkem768"):raise ValueError("此 Reality 配置未经匹配验证")
+            if sr:raise ValueError("此 Reality 配置未经匹配验证")
+            if set(reality)-{"public-key","short-id","support-x25519mlkem768"}:raise ValueError("此 Reality 扩展参数未适配")
             opt("reality-public-key",reality["public-key"]);opt("reality-short-id",reality.get("short-id"))
-            opt("client-fingerprint",n.get("client-fingerprint"))
+
+    elif typ=="tuic" and not sr:
+        allowed={"type","name","server","port","version","token","uuid","password","sni","servername","skip-cert-verify","alpn","udp","fingerprint","server-cert-fingerprint"}
+        if set(n)-allowed:raise ValueError("此 TUIC 扩展参数未适配")
+        if n.get("token"):opt("token",n["token"])
+        else:args[0]="tuic-v5";opt("uuid",n["uuid"]);opt("password",n["password"])
     elif typ=="hysteria2":
         opt("auth" if sr else "password",hy2_secret(n))
-        if n.get("obfs") or n.get("obfs-password"):raise ValueError("此混淆未适配")
+        if n.get("obfs") or n.get("obfs-password"):
+            if sr or n.get("obfs") not in ("salamander","gecko") or not n.get("obfs-password"):raise ValueError("此混淆未适配")
+            opt(n["obfs"]+"-password",n["obfs-password"])
         if n.get("ports") or n.get("mport"):
             if sr:raise ValueError("此格式未适配跳端口")
             ports=str(n.get("ports") or n["mport"])
             if not re.fullmatch(r"[\d,;\-: ]+",ports):raise ValueError("端口范围无效")
             args.append("port-hopping="+ports.replace(":","-").replace(",",";").replace(" ",""))
+        if n.get("hop-interval"):
+            if sr or not re.fullmatch(r"[1-9][0-9]*",str(n["hop-interval"])):raise ValueError("此跳端口间隔不能等价表示")
+            opt("port-hopping-interval",n["hop-interval"])
+        if n.get("up-speed") or n.get("up"):raise ValueError("指定的 Hysteria2 上行带宽未适配")
         speed=n.get("down-speed") or n.get("down")
+        if speed and not re.fullmatch(r'\d+(?:\s*Mbps)?',str(speed),re.I):raise ValueError("Hysteria2 下行带宽格式无效")
         if speed and re.fullmatch(r'\d+(?:\s*Mbps)?',str(speed),re.I):opt("downmbps" if sr else "download-bandwidth",re.match(r'\d+',str(speed))[0])
     elif typ in ("trojan","anytls"):
         if typ=="anytls" and kind!="surge":raise ValueError("兼容格式不包含 AnyTLS")
@@ -78,7 +108,19 @@ def node(n,kind):
         digest=str(pin).replace(":","")
         if not re.fullmatch("[a-fA-F0-9]{64}",digest):raise ValueError("指纹格式无法转换")
         opt("server-cert-fingerprint-sha256",digest)
-    if n.get("alpn"):opt("alpn",",".join(n["alpn"]) if isinstance(n["alpn"],list) else n["alpn"])
+    if not sr and typ in ("ss","socks5","trojan","vmess","vless") and "udp" in n:opt("udp-relay",n["udp"])
+    if "tfo" in n and typ not in ("wireguard","hysteria2","tuic"):opt("tfo",n["tfo"])
+    if kind=="surge" and n.get("client-fingerprint") and typ not in ("hysteria2","tuic"):
+        fp=n["client-fingerprint"]
+        aliases={"chrome":"chromium-155","edge":"chromium-155","android":"chromium-155","360":"chromium-155","qq":"chromium-155","safari":"apple-26","ios":"apple-26","auto":"auto","none":"none","apple-26":"apple-26","chromium-155":"chromium-155"}
+        if fp not in aliases:raise ValueError("此 ClientHello 指纹在 Surge 中没有等价选项")
+        opt("client-fingerprint",aliases[fp])
+    if n.get("alpn"):
+        alpn=n["alpn"] if isinstance(n["alpn"],list) else str(n["alpn"]).split(",")
+        if any(not re.fullmatch(r"[A-Za-z0-9./_-]{1,32}",v) for v in alpn):raise ValueError("ALPN 参数无效")
+        if len(alpn)==1:opt("alpn",alpn[0])
+        elif not sr:args.append('alpn="'+",".join(alpn)+'"')
+        else:raise ValueError("未验证 Shadowrocket 多项 ALPN 的写法")
     return ", ".join(args)
 
 def literal(line):
@@ -145,7 +187,7 @@ def resource(c,entry,kind):
 def build(c,cfg,kind,extra=(),platform=None):
     mobile=platform=="ios" or kind=="shadowrocket"
     if cfg.get("proxy-providers") or cfg.get("sub-rules"):raise ValueError("此模板使用了尚未支持的外部节点或子规则")
-    lines=["[General]","dns-server = system","","[Proxy]"]; names={"DIRECT","REJECT"};dropped=0
+    lines=["[General]","dns-server = system","","[Proxy]"]; names={"DIRECT","REJECT"};dropped=0;sections=[]
     from .dialects import normalize
     for original in cfg.get("proxies",[]):
         n=normalize(original,"stash")
@@ -153,15 +195,20 @@ def build(c,cfg,kind,extra=(),platform=None):
             nm=scalar(n["name"])
             if nm.strip()!=nm or "=" in nm or nm.startswith(("[","!")) or nm.upper() in ("DIRECT","REJECT"):raise ValueError()
             row=node(n,kind)
-        except (KeyError,TypeError,ValueError):dropped+=1;continue
+            if n["type"]=="wireguard" and kind!="shadowrocket":
+                from .wireguard import section
+                sections.extend(["",*section(n)[1]])
+        except (KeyError,TypeError,ValueError) as exc:
+            reason=str(exc) if isinstance(exc,ValueError) and str(exc) else "必需字段缺失或名称不合法"
+            raise ValueError(f"{kind} 无法完整表示节点 {str(n.get('name',''))[:80]}：{reason}") from None
         names.add(nm);lines.append(nm+" = "+row)
     groups=cfg.get("proxy-groups",[]);names.update(g["name"] for g in groups)
-    lines+=["","[Proxy Group]"];empty=0
+    lines+=sections+["","[Proxy Group]"];empty=0
     for g in groups:
         key=scalar(g["name"]);typ=g["type"]
         if "=" in key or key.startswith(("[","!")) or g.get("use") or typ not in ("select","fallback","url-test"):raise ValueError("策略组不能安全转换")
-        members=[scalar(n) for n in g.get("proxies",[]) if n in names]
-        if not members:members=["REJECT"];typ="select";empty+=1
+        if not g.get("proxies") or any(n not in names for n in g["proxies"]):raise ValueError("策略组没有可交付的成员："+key)
+        members=[scalar(n) for n in g["proxies"]]
         if typ!="select":
             members.extend(["url="+scalar(g.get("url") or "https://www.gstatic.com/generate_204"),"interval="+str(int(g.get("interval",600)))])
         if g.get("hidden"):members.append("hidden=1")
@@ -175,11 +222,7 @@ def build(c,cfg,kind,extra=(),platform=None):
             skipped+=1;continue
         dest=cc.rule_target(l)
         if dest not in names:
-            if dest in {n["name"] for n in cfg.get("proxies",[])}:
-                parts=l.split(",");ix=len(parts)-1
-                while ix>0 and parts[ix] in ("no-resolve","no-track","pre-matching","src"):ix-=1
-                parts[ix]="REJECT";l=",".join(parts)
-            else:raise ValueError("规则目标不能转换")
+            raise ValueError("规则目标不能转换："+dest)
         if l.startswith("RULE-SET,"):
             rule(l,kind)  # Reject unsupported modifiers before replacing the source.
             parts=l.split(",");ref=parts[1];provider=cfg["rule-providers"][ref]

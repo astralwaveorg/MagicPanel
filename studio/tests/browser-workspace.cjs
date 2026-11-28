@@ -9,9 +9,9 @@ try{
   console.log('Checking viewport '+width)
   const ctx=await browser.newContext({viewport:{width,height:850},permissions:['clipboard-read','clipboard-write']})
   const p=await ctx.newPage(),errors=[];p.setDefaultTimeout(7000);p.on('pageerror',e=>errors.push(e.message))
-  const nav=n=>p.getByRole('navigation').getByRole('button',{name:n,exact:true}).click()
+  const nav=async n=>{const menu=p.getByRole('navigation');const button=menu.getByRole('button',{name:n,exact:true});if(!await button.isVisible())await menu.getByRole('button',{name:'更多',exact:true}).click();await button.click()}
   const fits=async(stage)=>{const over=await p.evaluate(()=>Array.from(document.querySelectorAll('body *')).filter(e=>e.getBoundingClientRect().right>innerWidth+1).slice(0,4).map(e=>[e.tagName,e.className]));if(await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth))layoutErrors.push('overflow: '+stage+' '+width+' '+JSON.stringify(over))}
-  await p.goto(origin);await fits('login');await p.getByLabel('用户名').fill('review');await p.getByLabel('密码',{exact:true}).fill('fixture-browser-password');await p.getByRole('button',{name:'登录',exact:true}).click()
+  await p.goto(origin);await fits('login');await p.getByLabel('用户名').fill('review');await p.getByLabel('密码',{exact:true}).fill(process.env.STUDIO_QA_PASSWORD);await p.getByRole('button',{name:'登录',exact:true}).click()
   await p.getByRole('button',{name:'复制订阅地址'}).waitFor();await fits('subscription')
   await p.getByRole('button',{name:'二维码',exact:true}).click();await p.waitForFunction(()=>document.querySelector('.qr-dialog canvas')?.width===240);await p.keyboard.press('Escape')
   await p.getByRole('button',{name:'切换浅色模式'}).click()
@@ -40,13 +40,14 @@ try{
   await p.route('**/api/rule-repo',r=>r.fulfill({json:{repo:'fixture',branch:'main',files:[name]}}))
   await p.route('**/api/rule-repo/file?*',r=>r.fulfill({json:{name,sha,content:sample}}))
   await p.route('**/api/rule-repo/review',r=>r.fulfill({json:{digest:'test-digest',truncated:false,diff:'- old\n+ new'}}))
-  await p.getByRole('button',{name:'magic-sets',exact:true}).click()
+  await p.getByRole('button',{name:'仓库规则集',exact:true}).click()
   await p.getByRole('button',{name,exact:true}).click();await p.getByLabel('规则正文').fill(sample+'  - DOMAIN,example.net\n')
   await p.getByRole('button',{name:'预览提交差异'}).click();await p.getByRole('button',{name:'确认提交 GitHub'}).waitFor();assert(await p.getByRole('button',{name:'确认提交 GitHub'}).isDisabled())
   await fits('repository');await p.getByRole('button',{name:'取消',exact:true}).click()
-  for(const tab of ['规则','节点','订阅来源','规则资源']){
+  for(const tab of ['规则条目','规则资源']){
    await p.getByRole('button',{name:tab,exact:true}).click();await fits(tab)
   }
+  await nav('节点与来源');await p.getByRole('button',{name:'客户端适配',exact:true}).click();await p.getByRole('heading',{name:'客户端节点适配'}).waitFor();await fits('native compatibility');await p.getByRole('button',{name:'订阅来源',exact:true}).click();await fits('sources');await nav('运行状态');await p.getByRole('heading',{name:'最近操作'}).waitFor();await fits('operations')
   await nav('线路方案');await p.getByRole('button',{name:'调整优先顺序'}).click();await p.getByRole('dialog').waitFor();await fits('ordering');await p.keyboard.press('Escape')
   await nav('发布记录');await fits('release');await p.getByRole('button',{name:'查看配置差异'}).click();await p.getByRole('dialog').waitFor();await p.keyboard.press('Escape')
   await p.getByRole('button',{name:'退出',exact:true}).click();await p.getByRole('button',{name:'登录',exact:true}).waitFor();assert.deepEqual(errors,[])

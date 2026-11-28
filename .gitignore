@@ -45,6 +45,7 @@ tmp/
 !/docs/配置文档.md
 /studio/docs/**
 !/studio/docs/preview/
+!/studio/docs/生产交付与兼容矩阵.md
 !/studio/docs/architecture.md
 !/studio/docs/delivery.md
 !/studio/docs/platform-experience.md

@@ -9,7 +9,7 @@ test -z "$(git status --porcelain -- studio)"
 test "$(git ls-remote origin refs/heads/v2 | cut -f1)" = "$rev"
 ssh -o BatchMode=yes "$host" "set -eu; sudo -n install -d -m 700 -o archon -g users /opt/magicpanel-v2; mkdir -p '/opt/magicpanel-v2/releases/$rev'"
 git archive "$rev:studio" | ssh -o BatchMode=yes "$host" "tar xf - -C '/opt/magicpanel-v2/releases/$rev'"
-scope=${STUDIO_DEPLOY_SCOPE:-stack}
+scope=${STUDIO_DEPLOY_SCOPE:-studio}
 case "$scope" in studio|stack) ;; *) echo '未知发布范围' >&2; exit 1;; esac
 ssh -o BatchMode=yes "$host" "bash -s -- '$rev' '$scope'" <<'NAS'
 set -euo pipefail
@@ -21,13 +21,7 @@ exec 9>"$base/deploy.lock"
 flock -n 9 || { echo '已有 v2 部署任务'; exit 1; }
 state="$base/state"
 previous=$(readlink -f "$base/current" 2>/dev/null || :)
-promote=false
-if ! test -s "$state/studio.sqlite3" && test -s "$base/bootstrap/data/studio.sqlite3"; then
-  promote=true
-  state=$(mktemp -d "$base/state-candidate.XXXXXX")
-else
-  mkdir -p "$state"
-fi
+mkdir -p "$state"
 # Keep host-only secrets and state outside every source archive.
 if ! test -x "$base/core/mihomo"; then
   echo "缺少 /opt/magicpanel-v2/core/mihomo 和地理数据，请放入已验证的核心包" >&2
@@ -42,27 +36,32 @@ docker compose build studio
 docker run --rm --network none --read-only --tmpfs /tmp -v "$base/core:/opt/studio-core:ro" "magicpanel-studio:$rev" python -m studio.check_hy2_auth /opt/studio-core/mihomo
 resume_old() {
   if test -n "$previous" && test -f "$previous/.env"; then
-    (cd "$previous" && docker compose up -d --no-build --wait --wait-timeout 80 studio) >&2 || echo '旧 v2 镜像恢复失败' >&2
+    (cd "$previous" && docker compose up -d --no-deps --no-build --wait --wait-timeout 80 studio) >&2 || echo '旧 v2 镜像恢复失败' >&2
   fi
 }
-if "$promote"; then
-  test -f "$previous/.env"
-  trap resume_old ERR
-  (cd "$previous" && docker compose stop studio)
-  cp -p "$base/bootstrap/data/master.key" "$state/master.key"
-  python3 - "$base/bootstrap/data/studio.sqlite3" "$state/studio.sqlite3" <<'PYBACKUP'
-import sqlite3,sys
-from pathlib import Path
-with sqlite3.connect(Path(sys.argv[1]).as_uri()+"?mode=ro",uri=True) as src,sqlite3.connect(sys.argv[2]) as dst:
-    src.backup(dst)
-    if dst.execute("pragma quick_check").fetchone()[0]!="ok": raise SystemExit(1)
-PYBACKUP
-fi
 if ! test -s "$state/studio.sqlite3"; then
   bootstrap_pass="$base/initial-admin-password"
   if ! test -s "$bootstrap_pass"; then python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "$bootstrap_pass"; fi
   docker compose run --rm -T --no-deps studio python -m studio.init --admin admin < "$bootstrap_pass"
 else
+  # Preserve a verified pair before migrations. Paths and keys never leave this host.
+  snapdir="$base/recovery"
+  mkdir -p "$snapdir"
+  dst="$snapdir/$(date -u +%Y%m%dT%H%M%SZ)-${rev:0:12}"
+  docker run --rm --network none --read-only --tmpfs /tmp --user "$(id -u):$(id -g)" \
+    -v "$state:/state" -v "$snapdir:/recovery" "magicpanel-studio:$rev" \
+    python -m studio.recovery /state "/recovery/$(basename "$dst")"
+  # Build every output from the isolated recovery copy. Fail before changing the running service.
+  docker run --rm -i --network none --read-only --tmpfs /tmp --user "$(id -u):$(id -g)" \
+    -e STUDIO_DATA=/tmp/check -e STUDIO_REQUIRE_CORE=1 -v "$base/core:/opt/studio-core:ro" \
+    -v "$dst:/recovery:ro" "magicpanel-studio:$rev" python - <<'CANDIDATE'
+from pathlib import Path
+from studio import store as s, recovery, operations
+recovery.snapshot(Path("/recovery"),s.ROOT);s.init()
+with s.tx(True) as c:
+    rev=c.execute("SELECT revision FROM draft").fetchone()[0]
+    print(operations.candidate(c,rev))
+CANDIDATE
   docker compose run --rm -T --no-deps studio python -m studio.platform_upgrade </dev/null
 fi
 services=()
@@ -72,7 +71,6 @@ if ! docker compose up -d --no-build --wait --wait-timeout 80 "${services[@]}" <
   resume_old
   exit 1
 fi
-if "$promote"; then ln -sT "$state" "$base/state"; fi
 ln -sfnT "$base/releases/$rev" "$base/current"
 trap - ERR
 NAS

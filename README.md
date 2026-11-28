@@ -1,6 +1,11 @@
-# MagicPanel
+# MagicPanel Studio
 
-此分支同时包含 [MagicPanel Studio](studio/README.md)。以下是旧版应用的使用与开发说明。
+这是全新设计的 v2 分支。登录后选择设备、客户端和线路，即可复制订阅地址、扫码或打开客户端。维护者在「自维护规则」管理规则条目和仓库规则集，在「节点与来源」管理节点与订阅。Studio 使用自部署的 OmniSub 解析订阅，分别为 Mihomo、Stash、Surge 和 Shadowrocket 生成配置。
+
+[开始使用](studio/README.md) · [四种客户端的配置差异与验收方法](studio/docs/生产交付与兼容矩阵.md) · [部署和回滚](studio/docs/delivery.md)
+
+<details>
+<summary>旧版 MagicPanel 使用与开发说明（仅供查阅）</summary>
 
 一份策略，编译成各家客户端能直接用的订阅配置。
 
@@ -202,3 +207,5 @@ npm run build                                            # 前端产物（输出
 ## 说明
 
 仅供个人与家庭内部使用。仓库里的机场订阅、节点凭据与设备令牌属于使用者自己的数据，别提交到公开仓库——`scripts/check_secrets.py` 会在推送前拦一次。
+
+</details>

@@ -93,16 +93,9 @@ def get_nodes(text):
             else:raise ValueError("请输入 HTTPS 订阅、节点链接或含 proxies 的 YAML，每个链接单独一行")
     add(text,True)
     if len(uris)+len(nodes)>2500:raise ValueError("每次最多转换 2500 个节点")
-    for i in range(0,len(uris),80):
-        batch=uris[i:i+80]
-        out=cc.load(sidecar({"target":"clash","list":"true","emoji":"false","url":"|".join(batch)}))
-        group=out.get("proxies",[]) if isinstance(out,dict) else []
-        if len(group)!=len(batch):raise ValueError("部分输入未被解析，请按协议分批检查")
-        expected=Counter(unquote(u.split("://",1)[1].split("@",1)[0]) for u in batch if u.partition("://")[0].lower() in ("hy2","hysteria2"))
-        actual=Counter(hy2_secret(n) for n in group if n.get("type") in ("hysteria2","hy2"))
-        if expected!=actual:raise ValueError("Hysteria2 解析后的凭据与输入不一致")
-        nodes.extend(group)
-    if any(not isinstance(n,dict) or not isinstance(n.get("name"),str) or not n["name"].strip() or not n.get("type") or not n.get("server") or not n.get("port") for n in nodes):raise ValueError("节点缺少名称、协议、地址或端口")
+    from .ingress import checked_uris
+    nodes.extend(checked_uris(uris,sidecar))
+    if any(not isinstance(n,dict) or not isinstance(n.get("name"),str) or not n["name"].strip() or not n.get("type") or not n.get("server") or not (n.get("port") or n.get("type") in ("hy2","hysteria2") and (n.get("ports") or n.get("mport"))) for n in nodes):raise ValueError("节点缺少名称、协议、地址或端口")
     return nodes
 
 def filtered(nodes,d):
@@ -194,6 +187,8 @@ def build(d):
             ent=apple.build(c,cfg,kind);raw=s.read_blob(c,ent["config"])
         if not ent["nodes"]:raise ValueError("此格式不能表示选中的节点")
         return raw,{**info,"output":ent["nodes"],"ext":"conf"}
+    if any(n.get("fingerprint") or n.get("server-cert-fingerprint") for n in nodes):
+        raise ValueError("该转换格式尚不能验证证书指纹，请选择能保留指纹的完整配置")
     intermediate=[]
     for n in nodes:
         n=normalize(n,"mihomo")

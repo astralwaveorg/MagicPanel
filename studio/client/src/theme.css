@@ -72,3 +72,15 @@ header{height:55px}.layout{min-height:calc(100dvh - 55px)}.sidebar{padding-top:2
 @container (max-width:24rem){
  .converter-fields{grid-template-columns:minmax(0,1fr);gap:10px}
 }
+.health-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:1rem}
+.health-grid h2{margin:.4rem 0}.workspace .empty{padding:1rem;color:var(--muted)}.workspace .rowbtn{flex-wrap:wrap}
+
+.sidebar nav .nav-more{display:none}
+@media(max-width:760px){
+ .sidebar nav .nav-extra{display:none}
+ .sidebar nav .nav-more{display:flex}
+ .sidebar nav.expanded{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+ .sidebar nav.expanded .nav-extra{display:flex}
+ .sidebar nav.expanded .nav-more{grid-column:1/-1;min-height:36px;flex-direction:row;gap:8px}
+ .sidebar nav button span{font-size:11px}
+}

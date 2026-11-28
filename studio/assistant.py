@@ -41,21 +41,19 @@ def convert(text,engine):
     if text.lower().startswith(NODE_SCHEMES):
         uris=text.splitlines()
         if len(uris)>50 or any(not u.lower().startswith(NODE_SCHEMES) or "|" in u for u in uris):raise ValueError("请输入节点链接，每行一条")
-        try:
-            with httpx.Client(trust_env=False,timeout=12) as client:
-                r=client.get(os.environ.get("STUDIO_CONVERTER","http://subconverter-extended:25500")+"/sub",
-                    params={"url":"|".join(uris),"target":"stash" if engine=="stash" else "clash","list":"true"})
-                r.raise_for_status();doc=cc.load(r.content)
-        except Exception:raise ValueError("内网转换服务未能处理输入") from None
+        from .converter import sidecar
+        from .ingress import checked_uris
+        doc={"proxies":checked_uris(uris,sidecar)}
     else:
         try:doc=cc.load(text)
         except Exception:raise ValueError("请输入节点链接或 Clash/Stash 节点 YAML") from None
     nodes=doc.get("proxies",[doc]) if isinstance(doc,dict) else doc
     if not isinstance(nodes,list) or not nodes or len(nodes)>3000:raise ValueError("未找到有效节点")
+    from .dialects import normalize
+    nodes=[normalize(n,engine) for n in nodes]
     for n in nodes:
         if not isinstance(n,dict) or not all(n.get(k) for k in ("name","type","server","port")):raise ValueError("节点需要名称、协议、地址与端口")
-    from .dialects import normalize
-    return [normalize(n,engine) for n in nodes]
+    return nodes
 def proposal(mode,text,w,tid):
     t=w["templates"][tid]; groups=[g["name"] for g in t["base"].get("proxy-groups",[])]
     common={"template":tid}; choices=groups+["DIRECT","REJECT"]

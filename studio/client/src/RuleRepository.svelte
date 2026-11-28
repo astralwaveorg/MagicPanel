@@ -24,7 +24,7 @@
  }
 </script>
 <section class="panel repo-panel" aria-label="GitHub 规则仓库">
- <div class="sectionhead"><div><h2>magic-sets</h2><small>astralwaveorg / main / rule</small></div><div class="actions"><a class="button" href="https://github.com/astralwaveorg/magic-sets/tree/main/rule" target="_blank" rel="noreferrer">在 GitHub 查看</a><button disabled={busy} onclick={()=>run(list)}>刷新目录</button><button disabled={busy} onclick={create}>新建文件</button></div></div>
+ <div class="sectionhead"><div><h2>仓库规则集</h2><small>astralwaveorg/magic-sets · main/rule</small></div><div class="actions"><a class="button" href="https://github.com/astralwaveorg/magic-sets/tree/main/rule" target="_blank" rel="noreferrer">在 GitHub 查看</a><button disabled={busy} onclick={()=>run(list)}>刷新目录</button><button disabled={busy} onclick={create}>新建文件</button></div></div>
  {#if issue}<p class="error" role="alert">{issue}</p>{/if}
  <div class="repo-grid"><div class="file-list" aria-label="仓库文件">{#each files as n}<button disabled={busy} class:chosen={!adding&&name===n} onclick={()=>{if(discard())run(()=>read(n))}}>{n}</button>{/each}{#if !files.length}<small>{busy?'正在读取文件…':'没有可显示的文件。'}</small>{/if}</div>
  {#if original}<div class="repo-editor">

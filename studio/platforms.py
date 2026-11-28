@@ -41,6 +41,6 @@ def duplicate(w,source,name,pid,new_policy=None):
     if new_policy:p["policy"]=new_policy
     for eng,src in list(p["adapters"].items()):
         tid=pid+"-"+eng
-        t=deepcopy(w["templates"][src]);t.update(name=name+" / "+eng,policy=p["policy"])
+        t=deepcopy(w["templates"][src]);t.pop("identity",None);t.update(name=name+" / "+eng,policy=p["policy"])
         w["templates"][tid]=t;p["adapters"][eng]=tid
     w["profiles"][pid]=p

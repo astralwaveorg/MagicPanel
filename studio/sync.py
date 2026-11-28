@@ -29,7 +29,11 @@ def refresh(kind,key,actor):
                 if group is None:raise ValueError("绑定的组已删除")
                 prev=set(row.get("owned",[]))
                 for n in nodes:n["name"]=row["name"]+" / "+service.label(n["name"])
-                names=[n["name"] for n in nodes];occupied.update(names)
+                names=[n["name"] for n in nodes]
+                if len(set(names))!=len(names):raise ValueError("来源包含重名节点，已保留原快照")
+                other={n["name"] for n in tmp["base"].get("proxies",[]) if n["name"] not in prev}
+                if other.intersection(names):raise ValueError("来源节点名称与已有节点冲突")
+                occupied.update(names)
                 tmp["base"]["proxies"]=[n for n in tmp["base"].get("proxies",[]) if n["name"] not in prev]+nodes
                 for g in tmp["base"]["proxy-groups"]:
                     if "proxies" in g:g["proxies"]=[n for n in g["proxies"] if n not in prev-set(names)]
@@ -51,10 +55,20 @@ def refresh(kind,key,actor):
                 for t in w["templates"].values():
                     e=t["base"].get("rule-providers",{}).get(key)
                     if e:e["url"]="studio:"+cid
+            from .inventory import reconcile
+            reconcile(w,old)
             changed=old!=w
-            if changed:c.execute("UPDATE draft SET revision=revision+1,body=?",(s.encode_workspace(w),));s.event(c,actor,"更新来源快照")
+            if changed:
+                c.execute("UPDATE draft SET revision=revision+1,body=?",(s.encode_workspace(w),));s.event(c,actor,"更新来源快照")
+                from .access import hold_for_review
+                hold_for_review(c,actor)
             c.execute("INSERT OR REPLACE INTO checks VALUES(?,?,?,?)",(kind,key,int(time.time()),""))
         return {"changed":changed}
+    except Exception:
+        if kind in ("source","resource") and "row" in locals():
+            with s.tx(True) as c:
+                c.execute("INSERT OR REPLACE INTO checks VALUES(?,?,?,?)",(kind,key,int(time.time()),"刷新未完成，沿用已有快照"))
+        raise
     finally:LOCK.release()
 
 def due():
@@ -66,6 +80,5 @@ def due():
         for k,r in rows.items():
             if r.get("managed") and now-checks.get((kind,k),0)>=max(300,int(r.get("interval",86400))):
                 try:refresh(kind,k,"自动刷新")
-                except Exception:
-                    with s.tx(True) as c:c.execute("INSERT OR REPLACE INTO checks VALUES(?,?,?,?)",(kind,k,now,"刷新未完成，沿用已有快照"))
+                except (ValueError,KeyError):pass
                 return
