@@ -70,13 +70,17 @@ def compile_template(ws, template):
     for k in ("proxy-providers","rule-providers"):
         section=cfg.get(k,{})
         if not isinstance(section,dict) or any(not isinstance(name,str) or not isinstance(entry,dict) for name,entry in section.items()):raise ValueError("资源配置须按名称填写")
-    from .inventory import project
-    order=project(cfg,template,template["order"],ws)
+    from .inventory import active_rules
+    order=active_rules(template["order"],ws)
     try:
         lines = [template.get("resolved_rules",{}).get(rid,ws["rules"][rid]) for rid in order]
     except KeyError:
         raise ValueError("引用了已删除的规则") from None
     if any(not isinstance(l,str) for l in lines):raise ValueError("规则须为单行文本")
+    disabled={n for n,m in template.get("identity",{}).get("node",{}).items() if m.get("disabled")}
+    if disabled:
+        from .node_health import project
+        cfg["rules"]=lines;project(cfg,disabled);lines=cfg.pop("rules")
     aliases={n:m["alias"] for n,m in template.get("identity",{}).get("node",{}).items() if m.get("alias") and not m.get("disabled")}
     if aliases:
         from .inventory import target

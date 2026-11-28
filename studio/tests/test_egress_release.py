@@ -67,3 +67,24 @@ def test_shared_groups_and_reference_guard(db):
         rev=service.edit(c,"qa",rev,"rule_save",dict(templates=list(w["templates"]),line="DOMAIN,video.example,媒体",first=True))
         with pytest.raises(ValueError,match="引用"):service.edit(c,"qa",rev,"group_remove",dict(template=tid,name="媒体"))
         assert s.workspace(c)[0]==rev
+
+
+def test_shared_manual_node_can_be_rotated_disabled_and_removed(db):
+    item=node("self",typ="hysteria2");tid="platform-windows-mihomo"
+    with s.tx(True) as c:
+        rev=service.edit(c,"qa",1,"group_save",dict(template=tid,scope="policy",name="自建",members=["REJECT"],type="select"))
+        rev=service.edit(c,"qa",rev,"policy_nodes",dict(policy="default",group="自建",variants={e:[item] for e in ("stash","mihomo")}))
+        rev=service.edit(c,"qa",rev,"group_save",dict(template=tid,scope="policy",name="自建",original="自建",members=["self"],type="fallback"))
+        _,w=s.workspace(c);ident=w["templates"][tid]["identity"]["node"]["self"]["id"]
+        args=dict(template=tid,id=ident,scope="policy")
+        rev=service.edit(c,"qa",rev,"node_change",{**args,"action":"replace","node":{**item,"password":"rotated-fixture"}})
+        for t in s.workspace(c)[1]["templates"].values():
+            n=next(n for n in t["base"]["proxies"] if n["name"]=="self")
+            assert n["auth" if t["engine"]=="stash" else "password"]=="rotated-fixture"
+        rev=service.edit(c,"qa",rev,"node_change",{**args,"action":"toggle","enabled":False})
+        _,w=s.workspace(c)
+        for t in w["templates"].values():
+            cfg,_=cc.compile_template(w,t)
+            assert next(g for g in cfg["proxy-groups"] if g["name"]=="自建")["proxies"]==["REJECT"]
+        rev=service.edit(c,"qa",rev,"node_change",{**args,"action":"remove","detach_groups":True})
+        assert all(not any(n["name"]=="self" for n in t["base"]["proxies"]) for t in s.workspace(c)[1]["templates"].values())

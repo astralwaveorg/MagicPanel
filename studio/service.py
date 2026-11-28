@@ -48,9 +48,14 @@ def edit(c,actor,rev,op,p):
             rows=cc.load(p["yaml"])
             if not isinstance(rows,dict) or not isinstance(rows.get("proxies"),list) or len(rows["proxies"])!=1:raise ValueError("请提供仅含一个节点的 proxies 列表")
             p={**p,"node":rows["proxies"][0]}
-        inventory.node_change(w,p["template"],p)
         from .routing import effective
-        for network in w["networks"]:cc.compile_template(w,effective(w,t,network))
+        for target,node_id in inventory.manual_targets(w,p["template"],p["id"],p.get("scope","target")):
+            local={**p,"id":node_id}
+            if local["action"]=="replace":
+                from .dialects import normalize
+                local["node"]=normalize(local["node"],templates[target]["engine"])
+            inventory.node_change(w,target,local)
+            for network in w["networks"]:cc.compile_template(w,effective(w,templates[target],network))
     elif op=="rule_toggle":
         rid=p["id"]
         if rid not in rules or rules[rid].startswith(("MATCH,","FINAL,")) or type(p.get("enabled"))!=bool:raise ValueError("兜底规则不能停用，或规则状态无效")
@@ -274,6 +279,13 @@ def edit(c,actor,rev,op,p):
         oldres.update(blob=key,kind="inline",url="",managed=False)
     else: raise ValueError("未知操作")
     inventory.reconcile(w,previous)
+    if op=="policy_nodes":
+        shared={}
+        for tmp in templates.values():
+            if tmp["policy"]!=p["policy"]:continue
+            for n in p["variants"][tmp["engine"]]:
+                shared.setdefault(n["name"],uid("m"))
+                tmp["identity"]["node"][n["name"]]["manual_id"]=shared[n["name"]]
     c.execute("UPDATE draft SET revision=?,body=? WHERE id=1",(old+1,s.encode_workspace(w)))
     s.event(c,actor,op)
     return old+1

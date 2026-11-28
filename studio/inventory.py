@@ -60,6 +60,23 @@ def node_row(w,tid,key):
     raise ValueError("节点不存在，请刷新列表")
 
 
+def manual_targets(w,tid,node_id,scope):
+    if scope not in ("target","policy"):raise ValueError("节点管理范围无效")
+    if scope=="target":return [(tid,node_id)]
+    from .node_health import key
+    n,meta=node_row(w,tid,node_id);linked=meta.get("manual_id");out=[]
+    if n["name"] in owners(w,tid):raise ValueError("订阅节点须在来源或单个模板中维护")
+    for k,t in w["templates"].items():
+        if t["policy"]!=w["templates"][tid]["policy"]:continue
+        book=t["identity"]["node"]
+        for other in t["base"].get("proxies",[]):
+            name=other["name"];m=book[name]
+            if linked and m.get("manual_id")!=linked or not linked and name!=n["name"]:continue
+            if name in owners(w,k) or (not linked and key(other)!=key(n)):
+                raise ValueError("有模板的同名节点属于订阅或连接参数不同，请按模板分别维护")
+            out.append((k,m["id"]))
+    return out
+
 def node_change(w,tid,p):
     from .dialects import normalize
     from .service import label
@@ -95,19 +112,19 @@ def node_change(w,tid,p):
         n.clear();n.update(new)
     elif action=="remove":
         refs=references(w,tid,name)
-        if any(refs.values()):raise ValueError("节点仍被引用，请先调整策略组、规则、线路或链式节点")
+        if any(refs[k] for k in ("rules","networks","chains")) or any(name in mapping or name in mapping.values() for pf in w["profiles"].values() if tid in pf["adapters"].values() for mapping in pf.get("node_adapters",{}).values()):raise ValueError("节点仍被规则、线路、链式节点或客户端替代关系引用，请先调整")
+        if refs["groups"] and not p.get("detach_groups"):raise ValueError("节点仍被策略组引用，请先调整成员")
+        for g in t["base"].get("proxy-groups",[]):
+            if name not in g.get("proxies",[]):continue
+            g["proxies"]=[x for x in g["proxies"] if x!=name]
+            if not g["proxies"] and not g.get("use") and not any(g.get(k) for k in ("include-all","include-all-proxies","include-all-providers")):
+                g["proxies"]=["REJECT"];g["type"]="select"
         t["base"]["proxies"].remove(n);del t["identity"]["node"][name];return
     else:raise ValueError("未知节点操作")
     meta["version"]+=1
 
 
-def project(cfg,t,order,w):
-    disabled={n for n,v in t.get("identity",{}).get("node",{}).items() if v.get("disabled")}
-    if disabled:
-        cfg["proxies"]=[n for n in cfg.get("proxies",[]) if n["name"] not in disabled]
-        if any(n.get("dialer-proxy") in disabled for n in cfg["proxies"]):raise ValueError("已停用节点被链式节点引用")
-        for g in cfg.get("proxy-groups",[]):
-            if "proxies" in g:g["proxies"]=[x for x in g["proxies"] if x not in disabled]
+def active_rules(order,w):
     return [rid for rid in order if not w.get("rule_state",{}).get(rid,{}).get("disabled")]
 
 
