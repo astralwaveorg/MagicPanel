@@ -38,7 +38,11 @@ def inspect(c,pid,engine,network,asset="",offset=0):
     tid=p and p["adapters"].get(engine)
     entry=cat["targets"].get(tid,{}).get(network)
     if entry is None:raise ValueError("所选平台、格式和线路尚未发布")
-    info={"release":row[0],"engine":engine,"error":entry.get("error",""),"desktop_skipped":entry.get("desktop_rules_skipped",0)}
+    if entry.get("retained_from"):
+        prior=c.execute("SELECT body FROM client_catalogs WHERE release=?",(entry["retained_from"],)).fetchone()
+        if not prior:raise ValueError("找不到此配置来源版本")
+        cat=json.loads(s.unseal(prior[0]));p=cat["deliveryProfiles"][pid]
+    info={"release":entry.get("retained_from",row[0]),"engine":engine,"error":entry.get("error",""),"desktop_skipped":entry.get("desktop_rules_skipped",0)}
     if info["error"]:return info
     if not 0<=offset<=20_000_000:raise ValueError("页码无效")
     if asset and asset not in entry["resources"]:raise ValueError("此输出未引用该资源")

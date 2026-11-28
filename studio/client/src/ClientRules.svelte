@@ -1,5 +1,6 @@
 <script lang="ts">
  import {api,entries,type State} from './net'
+ import SortList from './SortList.svelte'
  import {engineNames,formats} from './formats'
  let {workspace,start,refresh,notify}:{workspace:State,start:string,refresh:()=>Promise<void>,notify:(v:string)=>void}=$props()
  let profile=$state(''),engine=$state(''),net=$state('default'),asset=$state(''),offset=$state(0),request=$state(0),err=$state(''),draft=$state(''),editing=$state(false),saving=$state(false),editRev=0
@@ -18,6 +19,9 @@
  <div class="filters"><label>查看平台<select aria-label="查看平台" value={profile} onchange={e=>pick(e.currentTarget.value)} disabled={editing}>{#each entries(workspace.profiles) as [k,p]}<option value={k}>{p.name}</option>{/each}</select></label>
  <label>输出格式<select aria-label="输出格式" bind:value={engine} onchange={reset} disabled={editing}>{#each opts as k}<option value={k}>{engineNames[k]}</option>{/each}</select></label>
  <label>查看线路<select aria-label="查看线路" bind:value={net} onchange={reset} disabled={editing}>{#each entries(workspace.networks) as [k,n]}<option value={k}>{n.name}</option>{/each}</select></label></div>
+ {#if !editing&&pf&&['admin','editor'].includes(workspace.role)}{#key profile+engine}
+ <SortList kind="rules" template={pf.adapters[engine]||pf.adapters.stash||pf.adapters.mihomo} label="调整基础模板规则" hint="修改这个基础模板的规则草稿。使用它的客户端共同生效；线路例外仍保留，正式配置在发布后更新。" {refresh} {notify}/>
+ {#if native}<SortList kind="native" {profile} {engine} label="调整专属规则顺序" hint="只调整此客户端自己的规则。专属规则优先于基础模板，对该平台的所有线路生效。" {refresh} {notify}/>{/if}{/key}{/if}
  {#if native&&!editing&&['admin','editor'].includes(workspace.role)}<button onclick={edit}>编辑此客户端的专属规则</button>{/if}
  {#if editing}<div class="review-block"><label>{engineNames[engine]} 专属规则<textarea rows="6" bind:value={draft} disabled={saving} placeholder="DOMAIN-SUFFIX,example.com,DIRECT"></textarea></label>
  <p>每行填写「类型,匹配值,去向」，可用域名、关键词、IP 网段和 {engine==='shadowrocket'?'DST-PORT':'DEST-PORT'}。发布后优先于共享规则，作用于此模板下该客户端的所有线路。</p>

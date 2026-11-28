@@ -8,6 +8,7 @@
  import RouteArt from './RouteArt.svelte'
  import RuleRepository from './RuleRepository.svelte'
  import ClientRules from './ClientRules.svelte'
+ import SortList from './SortList.svelte'
  import {engineNames,formats} from './formats'
  import Sheet from './Sheet.svelte'
  import Operations from './Operations.svelte'
@@ -20,7 +21,7 @@
  let theme=$state(document.documentElement.dataset.theme||'dark'),subInitial=$state('')
  function switchTheme(){theme=theme==='dark'?'light':'dark';document.documentElement.dataset.theme=theme;try{localStorage.setItem('studio.theme',theme)}catch{}}
  const osOrder=['windows','macos','tvos','ios','android']
- const orderProfiles=(x:State)=>entries(x.profiles).sort((a,b)=>osOrder.indexOf(a[1].platform)-osOrder.indexOf(b[1].platform))
+ const orderProfiles=(x:State)=>entries(x.profiles).sort((a,b)=>(osOrder.includes(a[1].platform)?osOrder.indexOf(a[1].platform):99)-(osOrder.includes(b[1].platform)?osOrder.indexOf(b[1].platform):99))
  let profile=$derived(s?.profiles[pid]),network=$derived(s?.networks[net]),dirty=$derived(s?.revision!==s?.live.revision)
  const notify=(v:string)=>{msg=v;clearTimeout(timer);timer=setTimeout(()=>msg='',4800)}
  function route(v:string){expandedNav=false;if(s?.role&&s.role!=='admin'&&['devices','home','converter'].includes(v))v='system';if(v==='rules'&& !['规则条目','客户端规则','仓库规则集','规则资源'].includes(asset))asset='规则条目';if(v==='nodes'&&!['节点','订阅来源','客户端适配'].includes(asset))asset='节点';if(v==='devices'){subInitial=pid;v='home'}else subInitial='';page=v;query='';err='';location.hash=v;window.scrollTo(0,0)}
@@ -84,8 +85,9 @@
  {#if asset==='客户端规则'}<ClientRules workspace={s} start={pid} refresh={reload} {notify}/>
  {:else if asset==='客户端适配'}<NativeNodes workspace={s} refresh={reload} {notify}/>
  {:else if asset==='仓库规则集'}{@render contextPicker()}<RuleRepository workspace={s} target={tid} refresh={reload} {notify}/>
- {:else}{#if asset!=='规则资源'}{@render contextPicker()}{/if}
+ {:else}{#if !['规则资源','订阅来源'].includes(asset)}{@render contextPicker()}{/if}
  <div class="searchline"><input aria-label="搜索" placeholder={'搜索'+asset} bind:value={query}><button class="solid" onclick={()=>go(({'规则条目':'rules-add','节点':'add-node','订阅来源':'source','规则资源':'resource-new'} as Record<string,string>)[asset])}>＋ 添加{asset}</button></div>
+ {#if ['admin','editor'].includes(s.role)}{#key asset+tid+net}<SortList kind={({规则条目:'rules',节点:'nodes',订阅来源:'sources',规则资源:'resources'} as Record<string,string>)[asset]} template={['规则条目','节点'].includes(asset)?tid:''} refresh={reload} {notify} hint={asset==='规则条目'?'调整当前基础模板的匹配顺序。运营商线路的置顶和省略规则仍然优先；兜底固定在末尾。':asset==='节点'?'调整当前基础模板中的节点顺序。策略组的首选出口保持不变。':'只调整管理页面的显示顺序，不改变分流或刷新优先级。'}/>{/key}{/if}
  {#if asset==='规则条目'}<div class="actions"><button disabled={!allowed('rules-batch')} onclick={()=>go('rules-batch')}>批量导入</button><button disabled={!allowed('rules-export')} onclick={()=>go('rules-export')}>导出当前规则</button><button disabled={!allowed('rules-conflicts')} onclick={()=>go('rules-conflicts')}>检查规则冲突</button></div>{/if}
  <div class="list">{#if asset==='规则条目'}{#each d.order.map((k,i)=>({k,i,v:d!.resolved_rules?.[k]||s!.rules[k]})).filter(x=>x.v?.toLowerCase().includes(query.toLowerCase())) as x}<article><span class="num">{x.i+1}</span><div><b class="code">{x.v}</b>{#if s.rule_state?.[x.k]?.disabled}<small>已停用</small>{/if}</div><div class="rowbtn"><button disabled={!allowed('rule-refs')} onclick={()=>go('rule-refs',x.k)}>引用</button><button disabled={!allowed('rule-edit')} onclick={()=>go('rule-edit',x.k)}>编辑</button>{#if !/^(MATCH|FINAL),/.test(x.v)}<button disabled={!allowed('rule-toggle')} onclick={()=>go('rule-toggle',x.k)}>{s.rule_state?.[x.k]?.disabled?'启用':'停用'}</button>{/if}<button disabled={!allowed('rule-del')} onclick={()=>go('rule-del',x.k)}>删除</button></div></article>{:else}<p class="empty">没有符合条件的规则。</p>{/each}
  {:else if asset==='节点'}{#each d.nodes.filter(x=>x.name.includes(query)) as x}<article><div><b>{x.alias||x.name}</b><small>{x.type} · {x.source||'手动维护'}{x.disabled?' · 已停用':''}</small></div><div class="rowbtn"><button disabled={!allowed('node-refs')} onclick={()=>go('node-refs',x.id)}>引用</button>{#if !x.source}<button disabled={!allowed('node-edit')} onclick={()=>go('node-edit',x.id)}>编辑</button><button disabled={!allowed('node-delete')} onclick={()=>go('node-delete',x.id)}>删除</button>{:else}<button disabled={!allowed('node-alias')} onclick={()=>go('node-alias',x.id)}>别名</button>{/if}<button disabled={!allowed('node-toggle')} onclick={()=>go('node-toggle',x.id)}>{x.disabled?'启用':'停用'}</button></div></article>{:else}<p class="empty">此模板没有匹配的节点。可导入节点链接或节点 YAML。</p>{/each}

@@ -15,14 +15,15 @@ def label(value):
 def summary(c):
     rev,w=s.workspace(c)
     live=c.execute("SELECT r.id,r.revision FROM releases r JOIN live l ON r.id=l.release").fetchone()
+    from .ordering import displayed
     checks={r["key"]:r for r in c.execute("SELECT key,at,error FROM checks WHERE kind='source'")}
     return dict(revision=rev,live=dict(live) if live else None,origin=w.get("origin_build"),
         networks=w["networks"],profiles=w.get("profiles",{}),policies=w["policies"],pool_count=len({n["name"] for t in w["templates"].values() for n in t["base"].get("proxies",[])}),
         templates=[dict(id=k,policy=t["policy"],name=t["name"],engine=t["engine"],platform=t["platform"],rules=len(t["order"]),
                         nodes=len(t["base"].get("proxies",[])),groups=[g["name"] for g in t["base"].get("proxy-groups",[])]) for k,t in w["templates"].items()],
         devices=[dict(id=k,**d) for k,d in w["devices"].items()],
-        rule_state=w.get("rule_state",{}),rules=w["rules"],resources=[{"name":k,"format":r["format"],"behavior":r["behavior"],"kind":r.get("kind","inline"),"repo_sha":r.get("repo_sha"),"managed":bool(r.get("managed")),"remote":bool(r.get("url"))} for k,r in w["resources"].items()],
-        sources=[{"id":k,**{x:v.get(x) for x in ("name","managed","snapshot_count","interval","template","group","scope")}, "checked":checks[k]["at"] if k in checks else None,"issue":checks[k]["error"] if k in checks else ""} for k,v in w["sources"].items()],
+        rule_state=w.get("rule_state",{}),rules=w["rules"],resources=[{"name":k,"format":r["format"],"behavior":r["behavior"],"kind":r.get("kind","inline"),"repo_sha":r.get("repo_sha"),"managed":bool(r.get("managed")),"remote":bool(r.get("url"))} for k in displayed(c,"resources",w["resources"]) for r in [w["resources"][k]]],
+        sources=[{"id":k,**{x:v.get(x) for x in ("name","managed","snapshot_count","interval","template","group","scope")}, "checked":checks[k]["at"] if k in checks else None,"issue":checks[k]["error"] if k in checks else ""} for k in displayed(c,"sources",w["sources"]) for v in [w["sources"][k]]],
         releases=[dict(r) for r in c.execute("SELECT id,revision,at,actor,EXISTS(SELECT 1 FROM catalogs WHERE catalogs.release=releases.id) AS unified FROM releases ORDER BY id DESC LIMIT 30")],
         auto=dict(c.execute("SELECT enabled,error FROM automation").fetchone()))
 

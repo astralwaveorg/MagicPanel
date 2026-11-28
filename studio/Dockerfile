@@ -12,6 +12,7 @@ RUN pip install --no-cache-dir --disable-pip-version-check -r requirements.txt
 COPY *.py /srv/studio/
 COPY ops/platform_upgrade.py ops/check_hy2_auth.py /srv/studio/
 COPY --from=frontend /ui/dist /srv/studio/web
+RUN chmod -R a+rX /srv/studio
 ARG REVISION=unknown
 LABEL org.opencontainers.image.revision=$REVISION
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1

@@ -159,3 +159,33 @@ def test_alias_generates_same_host_links_and_rejects_cross_origin(db,monkeypatch
         assert h.post("/api/login",json=body,headers={"Origin":api.ORIGIN}).status_code==403
         h.post("/api/login",json=body,headers={"Origin":origin}).raise_for_status()
         assert h.get("/api/subscription").json()["base"].startswith(origin+"/sub/")
+
+def test_ordering_protects_final_group_members_and_source_sync(db):
+    from studio import ordering
+    tid="platform-ios-stash"
+    with s.tx(True) as c:
+        rev=service.edit(c,"owner",1,"rule_batch",{"templates":[tid],"lines":["DOMAIN,a.example,DIRECT","DOMAIN,b.example,REJECT"]})
+        rev=service.edit(c,"owner",rev,"node_add",{"template":tid,"group":"默认出口","node":sample_node("first")})
+        rev=service.edit(c,"owner",rev,"node_add",{"template":tid,"group":"默认出口","node":sample_node("second")})
+        rev=service.edit(c,"owner",rev,"native_rules",{"profile":"platform-ios","engine":"surge","content":"DOMAIN,a.example,DIRECT\nDOMAIN,b.example,REJECT"})
+        _,w=s.workspace(c)
+        w["sources"]={i:{"name":i} for i in ["one","two"]};w["resources"]={i:{"behavior":"domain","format":"yaml"} for i in ["one","two"]}
+        c.execute("UPDATE draft SET body=?",(s.encode_workspace(w),))
+        for kind in ("sources","resources","rules","nodes","native"):
+            previous,w=s.workspace(c);scope={"kind":kind}
+            if kind in ("rules","nodes"):scope["template"]=tid
+            if kind=="native":scope.update(profile="platform-ios",engine="surge")
+            before=ordering.view(c,w,previous,**scope);ids=[i for i,_ in before["items"]];fixed=before["fixed"]
+            new=[i for i in reversed(ids) if i not in fixed]+fixed
+            body={**scope,"stamp":before["stamp"],"order":new}
+            with pytest.raises(ValueError):ordering.save(c,"owner",{**body,"order":ids[:-1]})
+            if fixed:
+                with pytest.raises(ValueError,match="兜底"):ordering.save(c,"owner",{**body,"order":ids[::-1]})
+            ordering.save(c,"owner",body)
+            with pytest.raises(ValueError,match="列表已更新"):ordering.save(c,"owner",body)
+            after,w=s.workspace(c);got=ordering.view(c,w,after,**scope)
+            assert [i for i,_ in got["items"]]==new and after==previous+(kind not in ordering.DISPLAY)
+        rev,w=s.workspace(c);cfg,_=cc.compile_template(w,w["templates"][tid])
+        assert cfg["proxy-groups"][0]["proxies"][-2:]==["first","second"]
+        assert [n["name"] for n in cfg["proxies"]]==["second","first"]
+        assert cfg["rules"][:2]==["DOMAIN,b.example,REJECT","DOMAIN,a.example,DIRECT"]

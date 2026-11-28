@@ -415,6 +415,18 @@ def grant_role(body:dict,user=Depends(actor)):
     return {"ok":True}
 
 
+@app.get("/api/ordering")
+def order_items(kind:str,template:str="",profile:str="",engine:str="",user=Depends(actor)):
+    from .ordering import view
+    with s.tx() as c:
+        rev,w=s.workspace(c);return view(c,w,rev,kind,template,profile,engine)
+
+@app.post("/api/ordering")
+def save_order(body:dict,user=Depends(actor)):
+    from .ordering import save
+    with s.tx(True) as c:save(c,user,body)
+    return {"ok":True}
+
 @app.get("/api/inventory/refs")
 def asset_references(template:str,kind:str,id:str,user=Depends(actor)):
     from . import inventory

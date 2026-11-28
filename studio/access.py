@@ -2,8 +2,8 @@
 from fastapi import HTTPException
 
 ROLES={"admin":"管理员","editor":"编辑者","publisher":"发布者","reader":"只读"}
-READ_SAFE={"state","metrics","quality","rule-repo","rule-repo/file","rule-repo/history","released-rules","inventory/refs","inventory/rules","inventory/compat","status"}
-EDITOR={"edit","node-preview","assistant","refresh","rule-repo/review","rule-repo/apply","inventory/node","candidate"}
+READ_SAFE={"ordering","state","metrics","quality","rule-repo","rule-repo/file","rule-repo/history","released-rules","inventory/refs","inventory/rules","inventory/compat","status"}
+EDITOR={"ordering","edit","node-preview","assistant","refresh","rule-repo/review","rule-repo/apply","inventory/node","candidate"}
 PUBLISH={"release","rollback","candidate"}
 # Only an administrator can issue reusable subscription credentials, export node secrets,
 # change roles, commit to a remote Git repository, or enable unattended publication.
