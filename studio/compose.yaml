@@ -14,6 +14,8 @@ services:
       - ${STUDIO_AI_KEY:?set STUDIO_AI_KEY}:/run/secrets/minimax:ro
     environment:
       STUDIO_REQUIRE_CORE: "1"
+      STUDIO_NATIVE_LAST_GOOD: "1"
+      STUDIO_ORIGIN_ALIASES: https://v2.homehub.stream:8443
       STUDIO_ORIGIN: https://v2.magichub.top:8443
     read_only: true
     tmpfs: [/tmp]

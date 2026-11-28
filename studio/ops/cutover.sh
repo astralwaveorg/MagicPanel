@@ -34,9 +34,11 @@ save_state() {
     docker run "${box[@]}" -v "$state:/state" -v "$area:/sets" "$image" python -m studio.recovery /state "/sets/$1"
 }
 qualify() {
+    local last_good
+    last_good=$(docker compose config --format json | python3 -c 'import json,sys;print(json.load(sys.stdin)["services"]["studio"]["environment"].get("STUDIO_NATIVE_LAST_GOOD","0"))')
     bash ops/verify-replay.sh "$old_image" "$image" "$1"
     docker run "${box[@]}" -i -v "$1:/recovery:ro" -v "$base/core:/opt/studio-core:ro" \
-      -e STUDIO_DATA=/tmp/check -e STUDIO_REQUIRE_CORE=1 "$image" python - <<'PY'
+      -e STUDIO_NATIVE_LAST_GOOD="$last_good" -e STUDIO_DATA=/tmp/check -e STUDIO_REQUIRE_CORE=1 "$image" python - <<'PY'
 from studio import store as s, recovery, operations
 from pathlib import Path
 import runpy

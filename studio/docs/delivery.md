@@ -52,3 +52,11 @@ STUDIO_DEPLOY_SCOPE=studio bash studio/ops/deploy.sh
 如果停电、主机重启或恢复本身失败，先查看部署目录的 `current` 和状态目录的 `.deploy-hold`，不要直接删除标记。升级时标记的两行分别是上一发布目录和停写快照目录。确认两者属于当前项目，停止该 Compose 项目的 Studio，保持数据库没有写入进程。使用本次候选镜像挂载快照为只读的 `/recovery`、状态目录为 `/state`，运行 `python -m studio.recovery --restore-stopped /recovery /state`。核对草稿、发布号和对象数量，将 `current` 指回上一发布目录，再从该目录恢复先前服务与镜像。验证健康和已发出的订阅后再解除维护。若标记尚未写入且数据库未进入迁移，从上一发布目录启动服务即可。停写快照含凭据，只在受控主机上保存，按恢复保留策略清理。
 
 可用 `bash studio/ops/cutover-drill.sh <Studio镜像> <已验证核心目录> <OmniSub固定摘要镜像>` 演练。脚本使用独立临时栈和合成数据：在预检期间通过 API 创建账号，再模拟迁移成功、入口检查失败，验证旧程序能用新账号登录。重试成功后再次验证账号权限、数据库结构和订阅发布号。演练不会挂载生产数据库或开放宿主端口。
+
+### 从 NAS 生效构建更新首发配置
+
+在 NAS 的 `/opt/magicpanel-v2/current` 下运行 `ops/sync-published.sh`。旧服务只读导出已发布的平台 YAML 和分发中的规则正文；两只容器用管道交接，不导入旧账号、设备密钥或历史。首次接管已审阅的草稿 3、发布 3 时，用 `--first --revision 3 --release 3`；加 `--check` 只试构建。后续用 `--follow`。系统定时器每 15 分钟检查旧服务的生效构建号。有人在 Studio 独立编辑或回退时，定时同步不覆盖该工作区；运维应先比较差异。停用跟随：`systemctl disable --now magicpanel-studio-source.timer`。
+
+OmniSub 只处理内网中的节点。逐字段相等的结果才能替代原节点；不相等时保留原 YAML，由对应引擎渲染。若 Surge 或 Shadowrocket 无法表达某个节点，本站沿用同平台、同客户端、同线路上一次已发布的整份配置和规则资源。有此情况时订阅页显示来源版本，HTTP 的 `X-Studio-Content-Release` 返回内容版本。新建组合没有历史配置时仍拒绝发布。客户端支持全新节点或规则不能从这个回退结果推断。
+
+公网入口 `https://v2.homehub.stream:8443` 与原 Studio 指向同一工作区。登录、订阅、远程资源及 Surge 的更新地址跟随访问域名。登录 Cookie 限本域；原账号可在新域名重新登录。

@@ -128,3 +128,34 @@ def test_published_yaml_does_not_rerun_the_current_node_compiler(monkeypatch):
     current=cc.load(subscription.render(cc.dump({"proxies":[normalized]}),"https://example.net",4,opts,2))
     assert current["proxies"]==[normalized]
     with pytest.raises(ValueError):subscription.render(raw,"https://example.net",4,opts,999)
+
+def test_pinned_native_is_specific_to_carrier_and_tracks_original_release(db,monkeypatch):
+    monkeypatch.setenv("STUDIO_NATIVE_LAST_GOOD","1")
+    tid="platform-ios-stash"
+    with s.tx(True) as c:
+        rev=service.edit(c,"owner",1,"node_add",{"template":tid,"group":"默认出口","node":sample_node("first")})
+        rev=service.edit(c,"owner",rev,"node_add",{"template":tid,"group":"默认出口","node":sample_node("second")})
+        _,w=s.workspace(c)
+        w["networks"]["mobile"]["groups"]={"默认出口":{"prefer":["second"]}}
+        c.execute("UPDATE draft SET body=?",(s.encode_workspace(w),))
+        before=cc.publish(c,"owner",rev);token=subscription.issue(c)
+        def entries():
+            _,cat=subscription.catalog(c,token)
+            return cat["targets"][cat["deliveryProfiles"]["platform-ios"]["adapters"]["surge5"]]
+        initial=entries()
+        assert initial["mobile"]["config"]!=initial["default"]["config"]
+        bad=dict(name="new",server="example.net",type="vless",uuid=str(uuid4()),port=443)
+        rev=service.edit(c,"owner",rev,"node_add",{"template":tid,"group":"默认出口","node":bad})
+        for _ in range(2):
+            cc.publish(c,"owner",rev,force=True)
+            for net,entry in entries().items():
+                assert entry["retained_from"]==before and entry["config"]==initial[net]["config"]
+
+def test_alias_generates_same_host_links_and_rejects_cross_origin(db,monkeypatch):
+    origin="https://alternate.example:8443"
+    monkeypatch.setitem(api.ORIGINS,"alternate.example:8443",origin)
+    with TestClient(api.app,base_url=origin,headers={"X-Studio":"1"}) as h:
+        body={"username":"owner","password":db}
+        assert h.post("/api/login",json=body,headers={"Origin":api.ORIGIN}).status_code==403
+        h.post("/api/login",json=body,headers={"Origin":origin}).raise_for_status()
+        assert h.get("/api/subscription").json()["base"].startswith(origin+"/sub/")

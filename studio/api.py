@@ -7,6 +7,7 @@ import secrets
 import time
 from collections import deque
 from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from pathlib import Path
 from threading import Lock
 from urllib.parse import urlsplit
@@ -17,6 +18,8 @@ from fastapi.staticfiles import StaticFiles
 from . import compiler as cc, store as s, service, access
 
 ORIGIN=os.environ.get("STUDIO_ORIGIN","https://v2.magichub.top:8443").rstrip("/")
+ORIGINS={urlsplit(v).netloc.lower():v for v in [ORIGIN,*os.getenv("STUDIO_ORIGIN_ALIASES","").split(",")] if v}
+request_origin=ContextVar("studio_origin",default=ORIGIN)
 COOKIE="studio_session"
 WEB=Path(os.getenv("STUDIO_WEB",str(Path(__file__).parent/"web")))
 if not WEB.exists():WEB=Path(__file__).parent/"client/dist"
@@ -64,8 +67,9 @@ app=FastAPI(title="MagicPanel Studio",docs_url=None,redoc_url=None,openapi_url=N
 async def protect(req,call):
     if deployment_held() and (req.url.path != "/healthz" or req.method != "GET"):
         return JSONResponse({"detail":"服务正在更新，请稍后重试"},503,headers={"Retry-After":"15","Cache-Control":"no-store"})
+    origin=ORIGINS.get(req.headers.get("host","").lower(),ORIGIN)
     if req.method not in ("GET","HEAD","OPTIONS"):
-        if req.headers.get("origin") not in (None,ORIGIN) or req.headers.get("x-studio")!="1":
+        if req.headers.get("origin") not in (None,origin) or req.headers.get("x-studio")!="1":
             return JSONResponse({"detail":"请求来源无效"},403)
         length=req.headers.get("content-length","0")
         if not length.isascii() or not length.isdigit():return JSONResponse({"detail":"请求长度无效"},400)
@@ -73,7 +77,9 @@ async def protect(req,call):
             return JSONResponse({"detail":"请提供请求长度"},411)
         if len(length)>9 or int(length)>4_000_000:
             return JSONResponse({"detail":"请求过大"},413)
-    resp=await call(req)
+    marker=request_origin.set(origin)
+    try:resp=await call(req)
+    finally:request_origin.reset(marker)
     resp.headers["Cache-Control"]="no-store"
     resp.headers["X-Content-Type-Options"]="nosniff"
     resp.headers["Referrer-Policy"]="no-referrer"
@@ -178,7 +184,7 @@ def rollback(body:dict,user=Depends(actor)):
 def link(did:str,user=Depends(actor)):
     with s.tx() as c:r=c.execute("SELECT token FROM devices WHERE id=?",(did,)).fetchone()
     if not r:raise HTTPException(404)
-    return {"url":ORIGIN+"/feed/"+s.unseal(r[0]).decode()+"/config.yaml"}
+    return {"url":request_origin.get()+"/feed/"+s.unseal(r[0]).decode()+"/config.yaml"}
 def feed_entry(c,token,release=None):
     d=c.execute("SELECT id FROM devices WHERE digest=?",(s.digest(token.encode()),)).fetchone()
     if not d:raise HTTPException(404)
@@ -197,7 +203,7 @@ def raw_response(req,raw,mime):
 def feed(token:str,req:Request):
     with s.tx() as c:
         rev,f=feed_entry(c,token)
-        data=s.read_blob(c,f["config"]);root=ORIGIN+"/feed/"+token
+        data=s.read_blob(c,f["config"]);root=request_origin.get()+"/feed/"+token
         engine=f.get("engine")
         if not engine:
             row=c.execute("SELECT body FROM catalogs WHERE release=?",(rev,)).fetchone()
@@ -280,7 +286,7 @@ from . import subscription as subs
 def subscription_info(user=Depends(actor)):
     with s.tx(True) as c:
         key=subs.issue(c);_,cat=subs.catalog(c,key)
-        return {"base":ORIGIN+"/sub/"+key,"profiles":cat["profiles"],"deliveryProfiles":cat.get("deliveryProfiles",cat["profiles"]),"networks":cat["networks"],"stats":{tid:{n:{k:v for k,v in e.items() if k in ("error","nodes","excluded","empty")} for n,e in nets.items()} for tid,nets in cat["targets"].items()}}
+        return {"base":request_origin.get()+"/sub/"+key,"profiles":cat["profiles"],"deliveryProfiles":cat.get("deliveryProfiles",cat["profiles"]),"networks":cat["networks"],"stats":{tid:{n:{k:v for k,v in e.items() if k in ("error","nodes","excluded","empty","retained_from")} for n,e in nets.items()} for tid,nets in cat["targets"].items()}}
 @app.post("/api/subscription/rotate")
 def subscription_rotate(user=Depends(actor)):
     with s.tx(True) as c:
@@ -291,13 +297,13 @@ def subscription_config(token:str,req:Request):
     with s.tx() as c:
         rid,cat=subs.catalog(c,token)
         entry,opts,name=subs.options(req.query_params.multi_items(),cat)
-        root=ORIGIN+"/sub/"+token
+        root=request_origin.get()+"/sub/"+token
         conf=entry.get("format")=="conf"
         if conf:
             data=s.read_blob(c,entry["config"])
             from .apple import MARK
             from urllib.parse import urlencode
-            value=data.decode().replace(MARK+"/",f"{root}/r/{rid}/").replace("{FEED_HOST}",urlsplit(ORIGIN).hostname)
+            value=data.decode().replace(MARK+"/",f"{root}/r/{entry.get('retained_from',rid)}/").replace("{FEED_HOST}",urlsplit(request_origin.get()).hostname)
             if opts["_engine"] in ("surge","surge5"):value="#!MANAGED-CONFIG "+root+"?"+urlencode(req.query_params.multi_items())+" interval=86400\n"+value
             raw=value.encode()
         else:
@@ -306,6 +312,7 @@ def subscription_config(token:str,req:Request):
     resp=raw_response(req,raw,"text/plain" if conf else "text/yaml")
     resp.headers["Content-Disposition"]=subs.disposition(name,"conf" if conf else "yaml")
     resp.headers["X-Studio-Release"]=str(rid)
+    resp.headers["X-Studio-Content-Release"]=str(entry.get("retained_from",rid))
     return resp
 @app.api_route("/sub/{token}/r/{rid}/{key}",methods=["GET","HEAD"])
 def subscription_resource(token:str,rid:int,key:str,req:Request):
@@ -318,7 +325,7 @@ def subscription_resource(token:str,rid:int,key:str,req:Request):
 
 from . import converter as cv
 def conversion_meta(row):
-    return {**cv.details(row),"url":ORIGIN+"/c/"+s.unseal(row["secret"]).decode()}
+    return {**cv.details(row),"url":request_origin.get()+"/c/"+s.unseal(row["secret"]).decode()}
 
 @app.get("/api/conversions")
 def conversion_list(user=Depends(actor)):
@@ -343,7 +350,7 @@ def conversion_remove(token:str,user=Depends(actor)):
 def conversion_read(token:str,req:Request):
     import zlib
     row=cv.artifact(token);info=cv.details(row);raw=zlib.decompress(s.unseal(row["body"]))
-    if info["target"] in ("surge","surge5"):raw=(f"#!MANAGED-CONFIG {ORIGIN}/c/{token} interval=3600\n").encode()+raw
+    if info["target"] in ("surge","surge5"):raw=(f"#!MANAGED-CONFIG {request_origin.get()}/c/{token} interval=3600\n").encode()+raw
     response=raw_response(req,raw,{"yaml":"text/yaml","json":"application/json"}.get(info["ext"],"text/plain"))
     response.headers["Content-Disposition"]=subs.disposition(info["name"],info["ext"])
     response.headers["X-Studio-Cache"]="stale" if info["failed"] else "ready"

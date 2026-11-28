@@ -6,7 +6,7 @@
  import QrShare from './QrShare.svelte'
  import RouteArt from './RouteArt.svelte'
  let {notify,rotate,initial='',release}:{notify:(v:string)=>void,rotate:()=>void,initial?:string,release:number}=$props()
- let profiles=$state<Record<string,Profile>>({}),networks=$state<Record<string,string>>({}),stats=$state<Record<string,Record<string,{error?:string,nodes?:number,excluded?:number,empty?:number}>>>({})
+ let profiles=$state<Record<string,Profile>>({}),networks=$state<Record<string,string>>({}),stats=$state<Record<string,Record<string,{error?:string,nodes?:number,excluded?:number,empty?:number,retained_from?:number}>>>({})
  let pid=$state(''),app=$state(''),network=$state('default'),name=$state(''),base=$state(''),error=$state(''),shown=$state(false),sorted=$state(false),nodes=$state(false),scv=$state('inherit'),tfo=$state('inherit'),loaded=$state(false),justCopied=$state(false)
  let more=$state(false),addressOpen=$state(true)
  const osOrder=['windows','macos','ios','android','tvos','linux','openwrt']
@@ -41,6 +41,7 @@
  <fieldset class="platform-picker"><legend>设备平台</legend><div>{#each Object.keys(profiles).filter(k=>k==='platform-'+profiles[k].platform&&(more||!['linux','openwrt'].includes(profiles[k].platform))).sort((a,b)=>osOrder.indexOf(profiles[a].platform)-osOrder.indexOf(profiles[b].platform)) as id}<button aria-pressed={pid===id} class:chosen={pid===id} onclick={()=>pick(id)}><Icon name={profiles[id].platform} size={18}/>{profiles[id].name}</button>{/each}<button aria-expanded={more} onclick={()=>more=!more}>{more?'收起':'其他平台'}</button></div></fieldset>
  {#if entries(profiles).some(([id,pf])=>id!=='platform-'+pf.platform)}<label>平台模板<select aria-label="平台模板" value={pid} onchange={e=>pick(e.currentTarget.value)}>{#each entries(profiles) as [id,pf]}<option value={id}>{pf.name}</option>{/each}</select></label>{/if}
  <div class="choice-row"><label>客户端<select aria-label="客户端" bind:value={app} onchange={()=>{shown=false;justCopied=false}}>{#each available as c}<option value={c.id}>{c.name}</option>{/each}</select></label><label>线路方案<select aria-label="线路方案" bind:value={network}>{#each entries(networks) as [id,n]}<option value={id}>{n}</option>{/each}</select></label></div>
+ {#if info?.retained_from}<p role="status">此客户端沿用发布 #{info.retained_from} 的配置。新节点有无法等价转换的参数。</p>{/if}
  {#if info?.excluded||info?.empty}<p class="error" role="status">当前发布少了 {info.excluded||0} 个节点，{info.empty||0} 个组没有候选。请在「节点与来源 → 客户端适配」核对后重新发布。</p>{/if}
  {#if info?.error}<p class="error">这份配置无法导入：{info.error}</p>{/if}
  <div class="delivery-actions"><button class="solid" disabled={!valid||!url} onclick={copy}><Icon name={justCopied?'check':'copy'} size={17}/>{justCopied?'已复制':'复制订阅地址'}</button>{#if link}<a class="button secondary" href={link} rel="noreferrer"><Icon name="launch" size={16}/>导入到 {client?.name}</a>{/if}<QrShare url={valid?url:''}/></div>

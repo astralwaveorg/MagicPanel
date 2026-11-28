@@ -1,5 +1,5 @@
 """Supplement released templates with client outputs, independently of the mutable draft."""
-import copy,json
+import copy,json,os
 from . import compiler as cc,store as s,apple
 
 def portable(c,entry,engine,router=False):
@@ -19,6 +19,18 @@ def portable(c,entry,engine,router=False):
 
 def prepare(c,rid,cat):
     profiles=copy.deepcopy(cat["profiles"]);targets={};cache={}
+    prior=c.execute("SELECT a.release,a.body FROM client_catalogs a JOIN live l ON l.release=a.release").fetchone() if os.getenv("STUDIO_NATIVE_LAST_GOOD")=="1" else None
+    previous=json.loads(s.unseal(prior[1])) if prior else {}
+    verified=set()
+    def retained(pid,eng,net):
+        prof=previous.get("deliveryProfiles",{}).get(pid,{})
+        old_tid=prof.get("adapters",{}).get(eng)
+        entry=previous.get("targets",{}).get(old_tid,{}).get(net,{})
+        if entry.get("format")!="conf" or entry.get("error") or not entry.get("nodes"):return None
+        for blob in [entry["config"],*entry["resources"]]:
+            if blob not in verified:s.read_blob(c,blob);verified.add(blob)
+        return {**entry,"retained_from":entry.get("retained_from",prior[0])}
+
     from .dialects import normalize
     from .corecheck import verify
     # Older releases may contain mixed source dialects even within one template.
@@ -54,6 +66,10 @@ def prepare(c,rid,cat):
                 if k not in cache:
                     try:cache[k]=portable(c,ent,eng) if eng=="mihomo" else apple.build(c,apply(cc.load(s.read_blob(c,ent["config"])),mapping),eng,extra,p["platform"])
                     except (ValueError,KeyError,TypeError) as e:
+                        old=retained(pid,eng,net) if isinstance(e,apple.UnrepresentableNode) else None
+                        if old:
+                            targets[aid][net]=old
+                            continue
                         reason=str(e) if isinstance(e,ValueError) else "模板字段不完整"
                         raise ValueError(f"{p['name']} / {eng} / {net}：{reason}") from None
                 targets[aid][net]=cache[k]

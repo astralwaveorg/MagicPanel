@@ -184,6 +184,9 @@ def resource(c,entry,kind):
     blob=s.put_blob(c,("\n".join(out)+"\n").encode())
     c.execute("INSERT OR REPLACE INTO text_rules VALUES(?,?)",(key,blob));return blob
 
+class UnrepresentableNode(ValueError):
+    pass
+
 def build(c,cfg,kind,extra=(),platform=None):
     mobile=platform=="ios" or kind=="shadowrocket"
     if cfg.get("proxy-providers") or cfg.get("sub-rules"):raise ValueError("此模板使用了尚未支持的外部节点或子规则")
@@ -200,7 +203,7 @@ def build(c,cfg,kind,extra=(),platform=None):
                 sections.extend(["",*section(n)[1]])
         except (KeyError,TypeError,ValueError) as exc:
             reason=str(exc) if isinstance(exc,ValueError) and str(exc) else "必需字段缺失或名称不合法"
-            raise ValueError(f"{kind} 无法完整表示节点 {str(n.get('name',''))[:80]}：{reason}") from None
+            raise UnrepresentableNode(f"{kind} 无法完整表示节点 {str(n.get('name',''))[:80]}：{reason}") from None
         names.add(nm);lines.append(nm+" = "+row)
     groups=cfg.get("proxy-groups",[]);names.update(g["name"] for g in groups)
     lines+=sections+["","[Proxy Group]"];empty=0
