@@ -149,14 +149,25 @@ def test_pinned_native_is_specific_to_carrier_and_tracks_original_release(db,mon
         for _ in range(2):
             cc.publish(c,"owner",rev,force=True)
             for net,entry in entries().items():
-                assert entry["retained_from"]==before and entry["config"]==initial[net]["config"]
+                # A node this client cannot carry is filtered, so the fresh credential reaches
+                # the client instead of reissuing the previous file.
+                assert "retained_from" not in entry and entry["nodes"]==2
+                text=s.read_blob(c,entry["config"]).decode()
+                assert "first = " in text and "second = " in text and "new = " not in text
 
-        # Old Apple files that still list a removed airport must never be reissued.
-        _,w=s.workspace(c);w["source_removals"]={tid:[{"through":before,"names":["first"]}]}
+        # A removed airport is never reissued: a retained file that still lists it is refused.
+        _,w=s.workspace(c);w["source_removals"]={tid:[{"through":before-1,"names":["first"]}]}
         c.execute("UPDATE draft SET body=?",(s.encode_workspace(w),))
-        c.execute("SAVEPOINT rejected")
-        with pytest.raises(ValueError,match="已删除来源"):cc.publish(c,"owner",rev,force=True)
-        c.execute("ROLLBACK TO rejected");c.execute("RELEASE rejected")
+        from studio import delivery
+        fresh=cc.publish(c,"owner",rev,force=True)
+        base=delivery.base_config(c,fresh,tid,"default")
+        assert base and base.get("proxies")
+        built=delivery.apple_output(c,base,"surge5","ios")
+        entry={"format":"conf","config":built["config"],"resources":built["resources"],
+               "rule_ids":[],"nodes":built["nodes"],"retained_from":fresh}
+        assert delivery.retain_conf(c,fresh,entry,base,"surge5",(),tid,"default",
+                                    {tid:[{"through":fresh,"names":["first"]}]}) is None
+        assert delivery.retain_conf(c,fresh,entry,base,"surge5",(),tid,"default",{}) is not None
 
 def test_alias_generates_same_host_links_and_rejects_cross_origin(db,monkeypatch):
     origin="https://alternate.example:8443"
@@ -193,7 +204,8 @@ def test_ordering_protects_final_group_members_and_source_sync(db):
             after,w=s.workspace(c);got=ordering.view(c,w,after,**scope)
             assert [i for i,_ in got["items"]]==new and after==previous+(kind not in ordering.DISPLAY)
         rev,w=s.workspace(c);cfg,_=cc.compile_template(w,w["templates"][tid])
-        assert cfg["proxy-groups"][0]["proxies"][-2:]==["first","second"]
+        members=cfg["proxy-groups"][0]["proxies"]
+        assert set(members)=={"first","second","DIRECT"} and members.index("first")<members.index("DIRECT")
         assert [n["name"] for n in cfg["proxies"]]==["second","first"]
         assert cfg["rules"][:2]==["DOMAIN,b.example,REJECT","DOMAIN,a.example,DIRECT"]
 

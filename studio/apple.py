@@ -184,6 +184,24 @@ def resource(c,entry,kind):
     blob=s.put_blob(c,("\n".join(out)+"\n").encode())
     c.execute("INSERT OR REPLACE INTO text_rules VALUES(?,?)",(key,blob));return blob
 
+def conf_parts(text):
+    """Parse a rendered native profile's rules, groups and proxy names."""
+    rules=[];groups={};proxies=[];section=None
+    for raw in text.splitlines():
+        line=raw.strip()
+        if line.startswith("[") and line.endswith("]"):
+            section=line[1:-1];continue
+        if not line or line.startswith(("#",";")):continue
+        if section=="Rule":rules.append(line)
+        elif section=="Proxy" and " = " in line:
+            proxies.append(line.split(" = ",1)[0].strip())
+        elif section=="Proxy Group" and " = " in line:
+            name,_,rest=line.partition(" = ")
+            parts=[x.strip() for x in rest.split(",")]
+            if parts:groups[name.strip()]={"name":name.strip(),"type":parts[0],"proxies":parts[1:]}
+    return rules,groups,proxies
+
+
 class UnrepresentableNode(ValueError):
     pass
 

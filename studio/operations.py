@@ -16,7 +16,10 @@ def status(c,user):
     for p in cat.get("deliveryProfiles",{}).values():
         for eng,tid in p["adapters"].items():
             for net,e in cat["targets"][tid].items():
-                outputs.append(dict(platform=p["name"],engine=eng,network=net,retained_from=e.get("retained_from"),excluded=e.get("excluded",0),empty=e.get("empty",0),skipped=e.get("desktop_rules_skipped",0),error=e.get("error","")))
+                outputs.append(dict(platform=p["name"],engine=eng,network=net,retained_from=e.get("retained_from"),
+                                    content_release=e.get("retained_from") or live[0],optional=bool(e.get("optional")),
+                                    excluded=e.get("excluded",0),empty=e.get("empty",0),skipped=e.get("desktop_rules_skipped",0),error=e.get("error",""),
+                                    nodes=e.get("nodes",0),egress=(e.get("egress") or {}).get("first","")))
     backups=sorted((s.ROOT/"backups").glob("[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"))
     warnings=[]
     if any(v["retained_from"] for v in outputs):warnings.append("部分客户端沿用上次发布的配置，详情见下方")

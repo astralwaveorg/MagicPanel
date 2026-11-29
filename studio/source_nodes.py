@@ -71,7 +71,15 @@ def apply(w,key,variants=None,manual=False):
                 if remaining==["REJECT"]:remaining=[]
                 guarded.remove(g["name"])
             if g["name"]==row["group"]:
-                bound=True;known=set(remaining);remaining.extend(name for name in fresh if name not in known)
+                bound=True
+                prior=[name for name in remaining if name not in fresh]
+                if not prior or set(prior)<={"DIRECT","REJECT"}:
+                    # The group never selected a proxy. A first usable snapshot becomes the default
+                    # exit, with DIRECT kept as an explicit fallback instead of the first choice.
+                    fallback=["DIRECT"] if "DIRECT" in prior else []
+                    remaining=list(fresh)+fallback
+                else:
+                    remaining=prior+[name for name in fresh if name not in prior]
             if remaining!=members:
                 # An empty airport-only group must not start sending traffic directly.
                 if not remaining and not any(g.get(k) for k in ("use","include-all","include-all-providers","include-all-proxies")):
@@ -85,6 +93,8 @@ def apply(w,key,variants=None,manual=False):
     for n in w["networks"].values():
         for g in n.get("groups",{}).values():
             if "prefer" in g:g["prefer"]=[v for v in g["prefer"] if v not in removed]
+    from .intent import sync_groups
+    sync_groups(w)
     for t in matched.values():
         for net in w["networks"]:cc.compile_template(w,effective(w,t,net))
     if not gone:row.update(owned=sorted(new_count or []),raw_names=names_by_raw,snapshot_count=len(names_by_raw))

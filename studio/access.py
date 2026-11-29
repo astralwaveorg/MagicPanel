@@ -2,9 +2,11 @@
 from fastapi import HTTPException
 
 ROLES={"admin":"管理员","editor":"编辑者","publisher":"发布者","reader":"只读"}
-READ_SAFE={"ordering","state","metrics","quality","rule-repo","rule-repo/file","rule-repo/history","released-rules","inventory/refs","inventory/rules","inventory/compat","status"}
+READ_SAFE={"ordering","state","metrics","quality","rule-repo","rule-repo/file","rule-repo/history","released-rules","inventory/refs","inventory/rules","inventory/compat","status","plan","tuning","devices"}
 EDITOR={"node-check","ordering","payload-order","edit","node-preview","assistant","refresh","rule-repo/review","rule-repo/apply","inventory/node","candidate"}
 PUBLISH={"release","rollback","candidate"}
+# Read-only requests that happen to use POST (they never change stored state).
+READ_POST={"replay"}
 # Only an administrator can issue reusable subscription credentials, export node secrets,
 # change roles, commit to a remote Git repository, or enable unattended publication.
 def role(c,user):
@@ -17,7 +19,9 @@ def check(c,user,method,path):
     if r=="admin" or path=="logout":return
     if method in ("GET","HEAD"):
         if path.startswith("preview/") or (r=="editor" and path.startswith("resources/")) or path in READ_SAFE or (path.startswith("templates/") and not path.endswith("/yaml")):return
-    if method=="POST" and ((r=="editor" and path in EDITOR) or (r=="publisher" and path in PUBLISH)):return
+        if path.startswith("devices/") and path.endswith("/state"):return
+    if method=="POST" and path in READ_POST:return
+    if method=="POST" and ((r=="editor" and (path in EDITOR or path.startswith("devices/"))) or (r=="publisher" and path in PUBLISH)):return
     raise HTTPException(403,"此操作需要更高权限")
 
 

@@ -126,10 +126,13 @@ def login(p:dict,req:Request):
         for k in (("ip",ip),("user",user)):
             q=attempts.setdefault(k,deque(maxlen=15))
             if len([x for x in q if x>now-300])>=12:raise HTTPException(429,"稍后再试")
-        for k in (("ip",ip),("user",user)):attempts[k].append(now)
     with s.tx() as c: row=c.execute("SELECT salt,verifier FROM users WHERE name=?",(user,)).fetchone()
     test=hashlib.pbkdf2_hmac("sha256",pw.encode(),bytes.fromhex(row[0] if row else "0"*32),600000).hex()
-    if not row or not hmac.compare_digest(row[1],test):raise HTTPException(401,"账号或密码不正确")
+    if not row or not hmac.compare_digest(row[1],test):
+        """Only failed attempts count against the limit; a successful sign-in never locks the account."""
+        with limiter:
+            for k in (("ip",ip),("user",user)):attempts.setdefault(k,deque(maxlen=15)).append(now)
+        raise HTTPException(401,"账号或密码不正确")
     tok=secrets.token_urlsafe(40)
     with s.tx(True) as c:
         c.execute("DELETE FROM sessions WHERE expires<=?",(now,))
@@ -224,13 +227,19 @@ def link(did:str,user=Depends(actor)):
 def feed_entry(c,token,release=None):
     d=c.execute("SELECT id FROM devices WHERE digest=?",(s.digest(token.encode()),)).fetchone()
     if not d:raise HTTPException(404)
-    if not s.workspace(c)[1]["devices"].get(d[0],{}).get("enabled"):raise HTTPException(404)
+    did=d[0]
+    device=s.workspace(c)[1]["devices"].get(did,{})
+    if not device.get("enabled"):raise HTTPException(404)
     if release is None: row=c.execute("SELECT r.id,r.manifest FROM releases r JOIN live l ON l.release=r.id").fetchone()
     else:row=c.execute("SELECT id,manifest FROM releases WHERE id=?",(release,)).fetchone()
     if not row:raise HTTPException(404)
-    f=json.loads(s.unseal(row[1])).get(d[0])
+    f=json.loads(s.unseal(row[1])).get(did)
     if not f:raise HTTPException(404)
-    return row[0],f
+    from .device import format_of
+    wanted=format_of(device.get("engine",""))
+    if f.get("format","yaml")!=wanted or (wanted=="conf" and f.get("engine")!=device.get("engine")):
+        raise HTTPException(409,"这台设备的客户端格式已更换，新格式尚未发布；发布完成后再重新导入，地址不会返回另一种语法")
+    return did,row[0],f
 def raw_response(req,raw,mime):
     tag='"'+s.digest(raw)+'"'
     if req.headers.get("if-none-match")==tag:return Response(status_code=304,headers={"ETag":tag})
@@ -238,25 +247,40 @@ def raw_response(req,raw,mime):
 @app.api_route("/feed/{token}/config.yaml",methods=["GET","HEAD"])
 def feed(token:str,req:Request):
     with s.tx() as c:
-        rev,f=feed_entry(c,token)
+        did,rev,f=feed_entry(c,token)
         data=s.read_blob(c,f["config"]);root=request_origin.get()+"/feed/"+token
-        engine=f.get("engine")
-        if not engine:
-            row=c.execute("SELECT body FROM catalogs WHERE release=?",(rev,)).fetchone()
-            if row:
-                cat=json.loads(s.unseal(row[0]))
-                kinds={eng for p in cat["profiles"].values() for eng,tid in p["adapters"].items()
-                       for ent in cat["targets"][tid].values() if ent["config"]==f["config"]}
-                if len(kinds)==1:engine=kinds.pop()
-        if not engine and any(n.get("type") in ("hy2","hysteria2") for n in cc.load(data).get("proxies",[])):
-            raise ValueError("归档配置未记录目标内核，请使用带平台和格式的统一订阅")
-        raw=subs.render(data,root,rev,{"_engine":engine},f.get("yaml_revision",1)) if engine else cc.materialize(data,root,rev)
-    return raw_response(req,raw,"text/yaml")
+        if f.get("format")=="conf":
+            from .apple import MARK
+            raw=data.decode().replace(MARK+"/",f"{root}/r/{rev}/").encode()
+        else:
+            engine=f.get("engine")
+            if not engine:
+                row=c.execute("SELECT body FROM catalogs WHERE release=?",(rev,)).fetchone()
+                if row:
+                    cat=json.loads(s.unseal(row[0]))
+                    kinds={eng for p in cat["profiles"].values() for eng,tid in p["adapters"].items()
+                           for ent in cat["targets"][tid].values() if ent["config"]==f["config"]}
+                    if len(kinds)==1:engine=kinds.pop()
+            if not engine and any(n.get("type") in ("hy2","hysteria2") for n in cc.load(data).get("proxies",[])):
+                raise ValueError("归档配置未记录目标内核，请使用带平台和格式的统一订阅")
+            raw=subs.render(data,root,rev,{"_engine":engine},f.get("yaml_revision",1)) if engine else cc.materialize(data,root,rev)
+    # A device token is the only identity that proves who pulled this content. Shared /sub/ links are never attributed.
+    if req.method=="GET":
+        try:
+            from .device import mark_download
+            with s.tx(True) as c:mark_download(c,did,f.get("retained_from") or rev)
+        except Exception:
+            pass
+    resp=raw_response(req,raw,"text/plain" if f.get("format")=="conf" else "text/yaml")
+    resp.headers["X-Studio-Release"]=str(rev)
+    resp.headers["X-Studio-Content-Release"]=str(f.get("retained_from") or rev)
+    resp.headers["X-Studio-Device"]=did
+    return resp
 @app.api_route("/feed/{token}/r/{rev}/{key}",methods=["GET","HEAD"])
 def feed_resource(token:str,rev:int,key:str,req:Request):
     with s.tx() as c:
-        _,f=feed_entry(c,token,rev)
-        if key not in f["resources"]:raise HTTPException(404)
+        _,_,f=feed_entry(c,token,rev)
+        if key not in (f["resources"] or []):raise HTTPException(404)
         raw=s.read_blob(c,key)
     return raw_response(req,raw,"application/octet-stream")
 @app.get("/tools/converter")
@@ -287,6 +311,7 @@ def node_preview(body:dict,user=Depends(actor)):
 @app.get("/api/preview/{tid}")
 def preview(tid:str,network:str="default",user=Depends(actor)):
     from .routing import effective
+    from . import rule_diff
     with s.tx() as c:
         rev,w=s.workspace(c); t=effective(w,w["templates"][tid],network); cfg,assets=cc.compile_template(w,t)
         line_count=len(cfg["rules"]); old=None
@@ -297,8 +322,9 @@ def preview(tid:str,network:str="default",user=Depends(actor)):
         before=(old or {}).get("rules",[]); after=cfg["rules"]
         return {"revision":rev,"rules":line_count,"resources":len(assets),"nodes":len(cfg.get("proxies",[])),
                 "sections":[k for k in set(cfg)|set(old or {}) if cfg.get(k)!=(old or {}).get(k)],
-                "added":[v for v in after if v not in before],"removed":[v for v in before if v not in after],
-                "order_changed":before!=after}
+                "scope":{"kind":"matching","template":tid,"network":network,
+                         "note":"比较的是当前草稿与生效版本在这一平台和线路上的实际匹配顺序。"},
+                **rule_diff.compare(before,after)}
 
 @app.post("/api/refresh")
 def refresh_source(body:dict,user=Depends(actor)):
@@ -320,9 +346,16 @@ def template_yaml(tid:str,network:str="default",user=Depends(actor)):
 from . import subscription as subs
 @app.get("/api/subscription")
 def subscription_info(user=Depends(actor)):
+    from .intent import readiness,ensure as ensure_intent,MODES
     with s.tx(True) as c:
         key=subs.issue(c);_,cat=subs.catalog(c,key)
-        return {"base":request_origin.get()+"/sub/"+key,"profiles":cat["profiles"],"deliveryProfiles":cat.get("deliveryProfiles",cat["profiles"]),"networks":cat["networks"],"stats":{tid:{n:{k:v for k,v in e.items() if k in ("error","nodes","excluded","empty","retained_from","incompatible","qualified")} for n,e in nets.items()} for tid,nets in cat["targets"].items()}}
+        _,w=s.workspace(c);intent=ensure_intent(w)
+        published=cat.get("intent") or {"mode":"proxy"}
+        stats={tid:{n:{k:v for k,v in e.items() if k in ("error","nodes","excluded","empty","retained_from","incompatible","qualified","optional","egress","proxy_exceptions")}|readiness(e,published) for n,e in nets.items()} for tid,nets in cat["targets"].items()}
+        return {"base":request_origin.get()+"/sub/"+key,"profiles":cat["profiles"],"deliveryProfiles":cat.get("deliveryProfiles",cat["profiles"]),"networks":cat["networks"],"stats":stats,
+                "intent":{"mode":published["mode"],"mode_name":MODES[published["mode"]],"asked":bool(intent.get("asked"))},
+                "draftIntent":{"mode":intent["mode"],"mode_name":MODES[intent["mode"]],"asked":bool(intent.get("asked"))},
+                "live":{"id":c.execute("SELECT release FROM live").fetchone()[0]}}
 @app.post("/api/subscription/rotate")
 def subscription_rotate(user=Depends(actor)):
     with s.tx(True) as c:
@@ -426,9 +459,9 @@ def repo_apply(body:dict,user=Depends(actor)):
         result=rr.apply(c,user,body,remote);access.hold_for_review(c,user);return result
 
 @app.get("/api/released-rules")
-def released_rules(profile:str,engine:str,network:str="default",asset:str="",offset:int=0,user=Depends(actor)):
+def released_rules(profile:str,engine:str,network:str="default",asset:str="",offset:int=0,device:str="",user=Depends(actor)):
     from .rule_view import inspect
-    with s.tx() as c:return inspect(c,profile,engine,network,asset,offset)
+    with s.tx() as c:return inspect(c,profile,engine,network,asset,offset,device)
 
 @app.get("/api/status")
 def runtime_status(user=Depends(actor)):
@@ -543,3 +576,139 @@ def metrics(user=Depends(actor)):
     from .telemetry import signals
     with s.tx() as c:values=signals(c)
     return Response("".join(f"studio_{k} {v}\n" for k,v in values.items()),media_type="text/plain")
+
+
+@app.get("/api/plan")
+def plan(template:str,network:str="default",user=Depends(actor)):
+    from . import intent
+    with s.tx() as c:
+        rev,w=s.workspace(c)
+        entry=None
+        try:
+            _,cat=subs.catalog(c,subs.issue(c))
+            entry=cat["targets"].get(template,{}).get(network)
+        except Exception:
+            entry=None
+        try:
+            _,cat=subs.catalog(c,subs.issue(c))
+            published=cat.get("intent")
+        except Exception:
+            published=None
+        data=intent.plan(w,template,network,entry,published)
+        data.update(revision=rev,scenarios=w.get("scenarios",[]))
+        return data
+
+
+@app.post("/api/replay")
+def replay_request(body:dict,user=Depends(actor)):
+    from . import replay
+    with s.tx() as c:return replay.run(c,body)
+
+
+@app.get("/api/tuning")
+def tuning_view(days:int=7,user=Depends(actor)):
+    from . import tuning
+    with s.tx() as c:
+        _,w=s.workspace(c)
+        return tuning.suggest(c,w,window_days=max(1,min(30,days)))
+
+
+@app.post("/api/tuning/apply")
+def tuning_apply(body:dict,user=Depends(actor)):
+    from . import tuning,rule_diff
+    with s.tx(True) as c:
+        rev,w=s.workspace(c)
+        if int(body["revision"])!=rev:raise ValueError("草稿已变化，请重新载入建议")
+        tid=body["template"]
+        if tid not in w["templates"]:raise ValueError("模板已变化，请重新载入建议")
+        previous=list(w["templates"][tid]["order"])
+        before=cc.compile_template(w,w["templates"][tid])[0]["rules"]
+        service.edit(c,user,rev,"tuning_apply",{**body,"expected_order":previous})
+        _,after_w=s.workspace(c)
+        order=after_w["templates"][tid]["order"]
+        after=cc.compile_template(after_w,after_w["templates"][tid])[0]["rules"]
+        return {"revision":rev+1,"previous":previous,"order":order,
+                "revert":{"op":"rule_order","data":{"template":tid,"order":previous}},
+                "preview":rule_diff.compare(before,after)}
+
+
+@app.get("/api/devices/{did}/state")
+def device_state(did:str,user=Depends(actor)):
+    from . import device as dev,feedback
+    from .intent import readiness
+    with s.tx() as c:
+        rev,w=s.workspace(c)
+        if did not in w["devices"]:raise ValueError("设备不存在")
+        live=c.execute("SELECT release FROM live").fetchone()
+        manifest={};intent={"mode":"proxy"}
+        if live:
+            row=c.execute("SELECT manifest FROM releases WHERE id=?",(live[0],)).fetchone()
+            manifest=json.loads(s.unseal(row[0])) if row else {}
+            catalog=c.execute("SELECT body FROM catalogs WHERE release=?",(live[0],)).fetchone()
+            if catalog:intent=json.loads(s.unseal(catalog[0])).get("intent") or intent
+        stages=dev.lifecycle(c,w["devices"],manifest,live[0] if live else None)
+        entry=manifest.get(did)
+        return {"id":did,"device":w["devices"][did],"lifecycle":stages.get(did,{}),
+                "readiness":readiness(entry,intent) if entry else {"state":"missing","reason":"这台设备还没有发布产物。","claimable":False},
+                "feedback":feedback.summary(c,did),"receipts":dev.receipts(c,did)}
+
+
+@app.post("/api/devices/{did}/confirm")
+def device_confirm(did:str,body:dict,user=Depends(actor)):
+    from . import device as dev
+    with s.tx(True) as c:
+        _,w=s.workspace(c)
+        if did not in w["devices"]:raise ValueError("设备不存在")
+        live=c.execute("SELECT release FROM live").fetchone()
+        if not live:raise ValueError("尚无生效版本")
+        release=int(body.get("content_release") or live[0])
+        if release>live[0] or not c.execute("SELECT 1 FROM releases WHERE id=?",(release,)).fetchone():
+            raise ValueError("配置版本不存在")
+        result=dev.receipt(c,did,"confirm",release,str(body.get("client") or w["devices"][did].get("engine") or ""),
+                           str(body.get("version") or ""),str(body.get("note") or ""))
+        s.event(c,user,"设备回执："+w["devices"][did]["name"]+" 发布 #"+str(release))
+        return result
+
+
+@app.get("/api/devices/{did}/feedback")
+def device_feedback_summary(did:str,user=Depends(actor)):
+    from . import feedback
+    with s.tx() as c:
+        _,w=s.workspace(c)
+        if did not in w["devices"]:raise ValueError("设备不存在")
+        return feedback.summary(c,did)
+
+
+@app.post("/api/devices/{did}/feedback")
+def device_feedback(did:str,body:dict,user=Depends(actor)):
+    from . import feedback
+    with s.tx(True) as c:
+        _,w=s.workspace(c)
+        if did not in w["devices"]:raise ValueError("设备不存在")
+        live=c.execute("SELECT release FROM live").fetchone()
+        if not live:raise ValueError("尚无生效版本")
+        row=c.execute("SELECT download_release FROM device_state WHERE device=?",(did,)).fetchone()
+        entry=json.loads(s.unseal(c.execute("SELECT manifest FROM releases WHERE id=?",(live[0],)).fetchone()[0])).get(did)
+        if not entry:raise ValueError("这台设备在当前版本没有配置")
+        result=feedback.ingest(c,did,body,entry,row[0] if row else None,live[0])
+        s.event(c,user,"设备反馈："+w["devices"][did]["name"]+" 命中 "+str(result["accepted"])+" 次")
+        return result
+
+
+@app.post("/api/devices/{did}/feedback/settings")
+def device_feedback_settings(did:str,body:dict,user=Depends(actor)):
+    from . import feedback
+    with s.tx(True) as c:
+        _,w=s.workspace(c)
+        if did not in w["devices"]:raise ValueError("设备不存在")
+        return feedback.configure(c,did,body.get("enabled"),body.get("retention_days"))
+
+
+@app.post("/api/devices/{did}/feedback/clear")
+def device_feedback_clear(did:str,user=Depends(actor)):
+    from . import feedback
+    with s.tx(True) as c:
+        _,w=s.workspace(c)
+        if did not in w["devices"]:raise ValueError("设备不存在")
+        result=feedback.clear(c,did);s.event(c,user,"清除设备反馈："+w["devices"][did]["name"])
+        return result

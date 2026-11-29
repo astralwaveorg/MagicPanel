@@ -31,7 +31,39 @@ def native_lines(text,engine,names):
     if len(out)>500 or len(set(out))!=len(out):raise ValueError("专属规则重复或超过 500 条")
     return out
 
-def inspect(c,pid,engine,network,asset="",offset=0):
+def _conf_rows(raw):
+    _,sep,text=raw.decode().partition("\n[Rule]\n")
+    if not sep:raise ValueError("缺少原生规则段")
+    return text.splitlines()
+
+
+def _device_entry(c,device):
+    row=c.execute("SELECT releases.id,releases.manifest FROM live JOIN releases ON live.release=releases.id").fetchone()
+    if not row:raise ValueError("尚无生效版本")
+    entry=json.loads(s.unseal(row[1])).get(device)
+    if not entry:raise ValueError("这台设备在当前版本没有配置")
+    return row[0],entry
+
+
+def inspect(c,pid,engine,network,asset="",offset=0,device=""):
+    if device:
+        release,entry=_device_entry(c,device)
+        info={"release":entry.get("retained_from",release),"engine":entry.get("engine",""),"error":entry.get("error",""),
+              "desktop_skipped":entry.get("desktop_rules_skipped",0),"device":device}
+        if info["error"]:return info
+        if not 0<=offset<=20_000_000:raise ValueError("页码无效")
+        raw=s.read_blob(c,entry["config"])
+        if entry.get("format")=="conf":
+            rows=_conf_rows(raw)
+            names=dict(entry.get("resource_names") or {})
+            resources=[{"key":k,"name":names.get(k,"规则集 "+k[:10])} for k in entry.get("resources") or []]
+            rows=[re.sub(re.escape(apple.MARK)+r"/([0-9a-f]{64})",lambda m:names.get(m[1],"规则集 "+m[1][:10]),l) for l in rows]
+        else:
+            cfg=cc.load(raw);rows=cfg["rules"];resources=[]
+            for k,v in cfg.get("rule-providers",{}).items():
+                m=cc.CID.fullmatch(v.get("url",""))
+                if m:resources.append({"key":m[1],"name":k})
+        return {**info,"count":len(rows),"offset":offset,"lines":rows[offset:offset+100],"resources":resources}
     row=c.execute("SELECT releases.id,client_catalogs.body FROM live JOIN releases ON live.release=releases.id JOIN client_catalogs ON client_catalogs.release=releases.id").fetchone()
     if not row:raise ValueError("尚无客户端产物")
     cat=json.loads(s.unseal(row[1]));p=cat["deliveryProfiles"].get(pid)
@@ -52,9 +84,7 @@ def inspect(c,pid,engine,network,asset="",offset=0):
             return {**info,"lines":[],"count":0,"binary":True,"bytes":len(raw)}
         rows=raw.decode("utf-8-sig").splitlines();resources=[]
     elif entry.get("format")=="conf":
-        _,sep,text=raw.decode().partition("\n[Rule]\n")
-        if not sep:raise ValueError("缺少原生规则段")
-        rows=text.splitlines()
+        rows=_conf_rows(raw)
         # Rules keep their order across rendering. Recover source names for the frozen references.
         base_id=p["adapters"].get("stash") or p["adapters"].get("mihomo")
         base=cat["targets"][base_id][network]

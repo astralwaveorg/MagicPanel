@@ -97,10 +97,18 @@ def test_renderer_upgrade_checks_release_and_preserves_history(setup):
 def test_publish_keeps_working_client_when_new_rule_cannot_translate(setup):
     with s.tx(True) as c:
         rev=service.edit(c,"review",1,"rule_save",{"line":"NETWORK,udp,DIRECT","templates":["platform-ios-stash"]})
-    with pytest.raises(ValueError,match="shadowrocket"):
-        with s.tx(True) as c:cc.publish(c,"review",rev)
+        rid=cc.publish(c,"review",rev)
+        row=c.execute("SELECT body FROM client_catalogs WHERE release=?",(rid,)).fetchone()
+        import json
+        cat=json.loads(s.unseal(row[0]));ios=cat["deliveryProfiles"]["platform-ios"]["adapters"]
+        assert "error" not in cat["targets"][ios["stash"]]["default"]
+        # A rule this client cannot express is not silently dropped: the previous file is
+        # retained only because dropping that DIRECT rule cannot widen the destination.
+        kept=cat["targets"][ios["shadowrocket"]]["default"]
+        assert "error" not in kept and kept["retained_from"]==1 and kept["optional"]
+        assert "沿用发布 #1" in kept["note"]
     with s.tx() as c:
-        assert c.execute("select release from live").fetchone()[0]==1 and c.execute("select count(*) from releases").fetchone()[0]==1
+        assert c.execute("select release from live").fetchone()[0]==rid
 
 def test_public_repo_quota_fallback(monkeypatch):
     import gzip,io,tarfile

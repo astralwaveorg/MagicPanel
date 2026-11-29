@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS display_orders(kind TEXT PRIMARY KEY, ids TEXT NOT NU
 CREATE TABLE IF NOT EXISTS checks(kind TEXT,key TEXT,at INTEGER,error TEXT,PRIMARY KEY(kind,key));
 CREATE TABLE IF NOT EXISTS automation(id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0, failed_revision INTEGER, error TEXT NOT NULL DEFAULT '');
 INSERT OR IGNORE INTO automation(id) VALUES(1);
+CREATE TABLE IF NOT EXISTS device_state(device TEXT PRIMARY KEY,last_download INTEGER,download_release INTEGER,download_count INTEGER NOT NULL DEFAULT 0,
+ last_confirm INTEGER,confirm_release INTEGER,last_report INTEGER);
+CREATE TABLE IF NOT EXISTS device_receipts(id INTEGER PRIMARY KEY,device TEXT NOT NULL,at INTEGER NOT NULL,kind TEXT NOT NULL,content_release INTEGER,client TEXT,version TEXT,detail TEXT);
 """
 
 def encode(obj):
@@ -78,6 +81,8 @@ def init():
         c.executescript(NODE_CHECKS)
         from .converter import DDL as CONVERSIONS
         c.execute(CONVERSIONS)
+        from .feedback import DDL as FEEDBACK
+        c.executescript(FEEDBACK)
     with tx(True) as c:
         if not c.execute("SELECT 1 FROM schema_steps WHERE version=1").fetchone():
             # All existing Studio accounts had full permissions before this migration.

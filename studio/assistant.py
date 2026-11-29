@@ -71,15 +71,36 @@ def proposal(mode,text,w,tid):
         line=f"{typ},{value},{target}"
         return {"summary":line,"op":"rule_save","data":{"line":line,"templates":[tid],"first":True}}
     if mode not in ("diagnose","optimize"):raise ValueError("未知助手任务")
-    order=t["order"]; seen={}; duplicates=[]; counts={}
-    for i,rid in enumerate(order):
-        rule=w["rules"][rid];typ=rule.split(",")[0];counts[typ]=counts.get(typ,0)+1
-        if rule in seen:duplicates.append(i)
-        else:seen[rule]=i
+    from . import rule_equiv
+    order=t["order"];counts={}
+    for rid in order:
+        typ=w["rules"][rid].split(",")[0];counts[typ]=counts.get(typ,0)+1
     try:cc.compile_template(w,t);valid=True
     except ValueError:valid=False
-    result=call_model({"任务":"根据检测数据解释配置与可行优化；没有证据就直说。返回 {explanation:中文文字}。","问题":clean_question(text),"引擎":t["engine"],"规则分类数量":counts,"完全重复数":len(duplicates),"结构校验":valid,"组数":len(groups)})
-    response={"summary":str(result.get("explanation",""))[:1700]}
-    if mode=="optimize" and duplicates:
-        response.update(op="rule_order",data={**common,"order":[k for i,k in enumerate(order) if i not in set(duplicates)]})
+    rows=rule_equiv.report(w,tid)
+    duplicates=[row for row in rows]
+    safe=[row for row in rows if row["removable"]]
+    facts={"引擎":t["engine"],"规则分类数量":counts,"原文重复数":len(duplicates),"可证明等价的重复数":len(safe),"结构校验":valid,"组数":len(groups)}
+    # The explanation is optional wording. Structural facts and any apply action stay deterministic
+    # and are re-validated by the server, so no external model is needed for them.
+    explanation=""
+    try:
+        result=call_model({"任务":"根据检测数据解释配置与可行优化；没有证据就直说。返回 {explanation:中文文字}。","问题":clean_question(text),**facts})
+        explanation=str(result.get("explanation",""))[:1700]
+    except ValueError:
+        if not text.strip() and mode=="diagnose":raise
+        explanation=""
+    if not explanation:
+        parts=[f"结构校验{'通过' if valid else '未通过'}，共 {len(order)} 条规则、{len(groups)} 个策略组。"]
+        if not duplicates:parts.append("未发现原文重复的规则。")
+        elif len(safe)==len(duplicates):
+            parts.append(f"发现 {len(duplicates)} 条可证明等价的重复规则：每条都与前面一条完全相同的生效规则重复，在全部线路上都匹配不到，可以安全删除。")
+        else:
+            parts.append(f"发现 {len(duplicates)} 条原文重复的规则，其中只有 {len(safe)} 条能证明在所有线路上等价；其余受停用状态、线路置顶或线路去向影响，只作提示，不能自动删除。")
+        explanation="".join(parts)
+    response={"summary":explanation,"facts":facts,"duplicates":[{"id":row["id"],"earlier":row["earlier"],"line":row["line"],"removable":row["removable"],"detail":row["detail"]} for row in duplicates]}
+    if mode=="optimize" and safe:
+        # The op only names the template and the rule identities; the server re-proves equivalence
+        # against the draft revision before changing anything.
+        response.update(op="rule_dedupe",data={**common,"remove":[row["id"] for row in safe]})
     return response

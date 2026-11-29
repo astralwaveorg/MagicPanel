@@ -162,6 +162,10 @@ def compile_template(ws, template):
                 resources.add(m[1])
     return cfg,sorted(resources)
 
+def active_ids(t,ws):
+    from .inventory import active_rules
+    return active_rules(t["order"],ws)
+
 def publish(c,actor,expected,force=False):
     rev,ws=s.workspace(c)
     if expected!=rev:
@@ -176,12 +180,38 @@ def publish(c,actor,expected,force=False):
         force=force or signature!=c.execute("SELECT signature FROM node_gate").fetchone()[0]
     if not force and active and active["revision"]==rev:
         return active["id"]
-    from .routing import effective
+    from .routing import effective,overlay
     manifests={}
-    def build(tid,network):
-        pair=(tid,network)
+    live_devices={}
+    if active:
+        row=c.execute("SELECT manifest FROM releases WHERE id=?",(active["id"],)).fetchone()
+        live_devices=json.loads(s.unseal(row[0])) if row else {}
+    def device_output(entry,c,ws,d,cfg,network):
+        from . import delivery
+        tid=d["template"];platform=ws["templates"][tid]["platform"];engine=d["engine"]
+        p=ws["profiles"].get(d.get("profile")) or {}
+        extra=tuple(p.get("native_rules",{}).get(engine,[]))
+        mapping=p.get("node_adapters",{}).get(engine,{})
+        try:
+            result=delivery.apple_output(c,cfg,engine,platform,extra,mapping)
+        except (ValueError,KeyError,TypeError) as e:
+            kept=delivery.retain_conf(c,active["id"],live_devices.get(d["id"]) or {},cfg,engine,extra,
+                                      tid,network,ws.get("source_removals",{})) if active else None
+            if kept:
+                return {**kept,"engine":engine,"format":"conf","optional":False,"target":tid,"network":network,
+                        "note":"这台设备沿用发布 #"+str(kept.get("retained_from"))+"；新规则或参数无法等价表达"}
+            reason=str(e) if isinstance(e,ValueError) else "模板字段不完整"
+            raise ValueError("设备「"+d["name"]+"」· "+engine+"："+reason) from None
+        mobile=platform=="ios" or engine=="shadowrocket"
+        kept_ids=[rid for rid,line in zip(entry["rule_ids"],cfg["rules"]) if not (mobile and line.startswith("PROCESS-NAME,"))]
+        result.update(rule_ids=list(extra)+kept_ids)
+        return {**entry,**result,"engine":engine,"format":"conf","optional":False,"target":tid,"network":network}
+    def build(tid,network,device=None):
+        pair=(tid,network,device["id"] if device else None)
         if pair in manifests:return manifests[pair]
         t=effective(ws,ws["templates"][tid],network)
+        if device and device.get("overrides"):
+            t=overlay(ws,t,device["overrides"].get(network,{}))
         try:
             cfg,resources=compile_template(ws,t)
             excluded=empty=0
@@ -199,15 +229,25 @@ def publish(c,actor,expected,force=False):
                 from .corecheck import verify
                 verify(c,cfg,text)
         except (ValueError,TypeError,KeyError) as e:
+            if device:
+                raise ValueError(f"设备「{device['name']}」· {ws['networks'][network]['name']}：{e}") from None
             raise ValueError(f"{t['name']} · {ws['networks'][network]['name']}：{e}") from None
-        manifests[pair]={"config":s.put_blob(c,text.encode()),"resources":resources,"engine":t["engine"],"yaml_revision":2}
-        if good is not None:manifests[pair].update(qualified=True,excluded=excluded,empty=empty,nodes=len(cfg.get("proxies",[])))
+        from .intent import describe_egress,proxy_exceptions
+        manifests[pair]={"config":s.put_blob(c,text.encode()),"resources":resources,"engine":t["engine"],"yaml_revision":2,
+                         "rule_ids":active_ids(t,ws),"nodes":len(cfg.get("proxies",[])),"egress":describe_egress(cfg),
+                         "proxy_exceptions":proxy_exceptions(cfg),"target":tid,"network":network}
+        if good is not None:manifests[pair].update(qualified=True,excluded=excluded,empty=empty)
+        if device and device.get("engine") in ("surge","surge5","shadowrocket"):
+            manifests[pair]=device_output(manifests[pair],c,ws,device,cfg,network)
         return manifests[pair]
     # Even a platform without an enrolled device must have a valid baseline.
     for tid in ws["templates"]:build(tid,"default")
-    devices={did:build(d["template"],d.get("network","default")) for did,d in ws["devices"].items() if d["enabled"]}
+    devices={did:build(d["template"],d.get("network","default"),{**d,"id":did}) for did,d in ws["devices"].items() if d["enabled"]}
     profiles=ws.get("profiles",{})
-    catalog={"profiles":profiles,"targets":{},"networks":{k:v["name"] for k,v in ws["networks"].items()}}
+    from .intent import ensure as ensure_intent
+    mine=ensure_intent(ws)
+    catalog={"profiles":profiles,"targets":{},"networks":{k:v["name"] for k,v in ws["networks"].items()},
+             "intent":{"mode":mine["mode"],"business":[{"id":b["id"],"name":b["name"],"group":b["group"],"must":b["must"]} for b in mine.get("business",[])]}}
     for profile in profiles.values():
         for tid in profile["adapters"].values():
             catalog["targets"][tid]={network:build(tid,network) for network in ws["networks"]}
@@ -216,10 +256,12 @@ def publish(c,actor,expected,force=False):
     rid=c.execute("INSERT INTO releases(revision,at,actor,manifest) VALUES(?,?,?,?)",
                   (rev,int(time.time()),actor,s.seal(s.encode(devices)))).lastrowid
     if profiles:
-        from .subscription import issue
+        from .subscription import issue,DEFAULT_ENGINE
         issue(c)
         from . import delivery
-        delivery.prepare(c,rid,catalog,ws.get("source_removals",{}))
+        required={(d.get("profile"),d.get("engine")) for d in ws["devices"].values() if d["enabled"] and d.get("profile") and d.get("engine")}
+        for pid,p in profiles.items():required.add((pid,DEFAULT_ENGINE.get(p["platform"])))
+        delivery.prepare(c,rid,catalog,ws.get("source_removals",{}),required)
         if active:delivery.protect_existing_outputs(c,active["id"],rid)
         c.execute("INSERT INTO catalogs VALUES(?,?)",(rid,s.seal(s.encode(catalog))))
     c.execute("INSERT OR REPLACE INTO live VALUES(1,?)",(rid,))

@@ -23,6 +23,8 @@ jobs:
       - run: python -m pytest -q studio/tests
       - name: Validate every published client and carrier combination
         run: python -m studio.qualify
+      - name: Exercise the product journey from an empty workspace
+        run: python -m studio.journey
       - working-directory: studio/client
         run: |
           npm ci

@@ -14,25 +14,38 @@ def effective(w,t,network):
     cfg=deepcopy(t)
     base=plans["default"]
     for plan in ([base] if network=="default" else [base,plans[network]]):
-        overrides=plan.get("rules",{})
-        suppress=set(overrides.get("omit",[]));ordered=overrides.get("first",[])
-        cfg["order"]=[k for k in ordered if k in cfg["order"] and k not in suppress]+[k for k in cfg["order"] if k not in suppress and k not in ordered]
-        for rid,dest in overrides.get("targets",{}).items():
-            if rid in cfg["order"]:
-                fields=w["rules"][rid].split(",");i=len(fields)-1
-                while i>0 and fields[i].lower().strip() in ("no-resolve","no-track","pre-matching","src"):i-=1
-                fields[i]=dest;cfg.setdefault("resolved_rules",{})[rid]=",".join(fields)
-        groups={g["name"]:g for g in cfg["base"].get("proxy-groups",[])}
-        names=set(groups)|{"DIRECT","REJECT"}|{n["name"] for n in cfg["base"].get("proxies",[])}
-        for name,o in plan.get("groups",{}).items():
-            g=groups.get(name)
-            if g is None:continue  # A platform-private group has no effect outside that platform.
-            priority=[n for n in o.get("prefer",[]) if n in names]
-            g["proxies"]=priority+[n for n in g.get("proxies",[]) if n not in priority]
-            if o.get("type"):g["type"]=o["type"]
-            if g["type"] in ("url-test","fallback","load-balance"):
-                g.setdefault("interval",600)
-                if t["engine"]=="mihomo":g.setdefault("url","https://www.gstatic.com/generate_204")
+        _overlay(w,cfg,plan)
+    return cfg
+
+
+def overlay(w,t,plan):
+    """Apply one extra preference set (a device exception) on top of a carrier plan."""
+    cfg=deepcopy(t)
+    _overlay(w,cfg,plan or {})
+    return cfg
+
+
+def _overlay(w,cfg,plan):
+    if not plan:return cfg
+    overrides=plan.get("rules",{})
+    suppress=set(overrides.get("omit",[]));ordered=overrides.get("first",[])
+    cfg["order"]=[k for k in ordered if k in cfg["order"] and k not in suppress]+[k for k in cfg["order"] if k not in suppress and k not in ordered]
+    for rid,dest in overrides.get("targets",{}).items():
+        if rid in cfg["order"]:
+            fields=w["rules"][rid].split(",");i=len(fields)-1
+            while i>0 and fields[i].lower().strip() in ("no-resolve","no-track","pre-matching","src"):i-=1
+            fields[i]=dest;cfg.setdefault("resolved_rules",{})[rid]=",".join(fields)
+    groups={g["name"]:g for g in cfg["base"].get("proxy-groups",[])}
+    names=set(groups)|{"DIRECT","REJECT"}|{n["name"] for n in cfg["base"].get("proxies",[])}
+    for name,o in plan.get("groups",{}).items():
+        g=groups.get(name)
+        if g is None:continue  # A platform-private group has no effect outside that platform.
+        priority=[n for n in o.get("prefer",[]) if n in names]
+        g["proxies"]=priority+[n for n in g.get("proxies",[]) if n not in priority]
+        if o.get("type"):g["type"]=o["type"]
+        if g["type"] in ("url-test","fallback","load-balance"):
+            g.setdefault("interval",600)
+            if cfg.get("engine")=="mihomo":g.setdefault("url","https://www.gstatic.com/generate_204")
     return cfg
 
 def save(w,p):

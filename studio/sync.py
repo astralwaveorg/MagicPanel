@@ -66,6 +66,7 @@ def refresh(kind,key,actor,*,manual=False):
                     message=str(exc)
                     safe=message if isinstance(exc,source_nodes.SourceError) else "模板或节点校验未通过，已保留已有快照"
                     c.execute("INSERT OR REPLACE INTO checks VALUES(?,?,?,?)",(kind,key,int(time.time()),safe))
+                    if kind=="source":c.execute("DELETE FROM source_refresh_queue WHERE id=?",(key,))
             raise ValueError(safe) from None
         raise
     finally:LOCK.release()
@@ -85,6 +86,7 @@ def due():
     now=int(time.time())
     for kind,rows in [("source",w["sources"]),("resource",w["resources"])]:
         for k,r in rows.items():
+            if r.get("maintenance")=="external":continue
             if r.get("managed") and now-checks.get((kind,k),0)>=max(300,int(r.get("interval",86400))):
                 try:refresh(kind,k,"自动刷新")
                 except (ValueError,KeyError):pass

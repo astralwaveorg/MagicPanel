@@ -7,6 +7,21 @@ from . import compiler as cc, store as s
 
 def uid(prefix): return prefix+secrets.token_hex(10)
 
+def place_members(w,group,names):
+    """A group that never selected a proxy must not keep DIRECT as its first choice.
+
+    The first usable node becomes the default exit and DIRECT stays as an explicit fallback.
+    Once any real candidate exists, user order is preserved and new names are appended.
+    """
+    from .intent import ensure as ensure_intent
+    existing=list(group.get("proxies") or [])
+    names=[n for n in names if n not in existing]
+    if not names:return
+    if ensure_intent(w)["mode"]!="direct" and set(existing)<={"DIRECT","REJECT"}:
+        group["proxies"]=list(dict.fromkeys(names+(["DIRECT"] if "DIRECT" in existing else [])))
+    else:
+        group["proxies"]=list(dict.fromkeys(existing+names))
+
 def label(value):
     if not isinstance(value,str) or not value.strip() or len(value)>160:
         raise ValueError("名称须为 1–160 个字符")
@@ -16,17 +31,40 @@ def summary(c):
     rev,w=s.workspace(c)
     live=c.execute("SELECT r.id,r.revision FROM releases r JOIN live l ON r.id=l.release").fetchone()
     from .ordering import displayed
+    from .device import lifecycle
+    from .intent import ensure as ensure_intent, MODES
     pending={r[0] for r in c.execute("SELECT id FROM source_refresh_queue")}
-    checks={r["key"]:r for r in c.execute("SELECT key,at,error FROM checks WHERE kind='source'")}
+    checks={(r["kind"],r["key"]):r for r in c.execute("SELECT kind,key,at,error FROM checks WHERE kind IN ('source','resource')")}
+    intent=ensure_intent(w)
+    devices=[dict(id=k,**d) for k,d in w["devices"].items()]
+    manifest={};published_profiles=[];published_intent={"mode":"proxy"}
+    if live:
+        row=c.execute("SELECT manifest FROM releases WHERE id=?",(live["id"],)).fetchone()
+        if row:manifest=json.loads(s.unseal(row[0]))
+        cat_row=c.execute("SELECT body FROM catalogs WHERE release=?",(live["id"],)).fetchone()
+        if cat_row:
+            catalog=json.loads(s.unseal(cat_row[0]))
+            published_intent=catalog.get("intent") or published_intent
+            client_row=c.execute("SELECT body FROM client_catalogs WHERE release=?",(live["id"],)).fetchone()
+            if client_row:
+                published_profiles=sorted(json.loads(s.unseal(client_row[0]))["deliveryProfiles"])
+    stages=lifecycle(c,w["devices"],manifest,live["id"] if live else None)
+    from .intent import readiness
+    for item in devices:
+        item.update(stages.get(item["id"],{}))
+        entry=manifest.get(item["id"])
+        item["readiness"]=readiness(entry,published_intent) if entry else {"state":"missing","reason":"这台设备还没有发布产物。","claimable":False}
     return dict(revision=rev,live=dict(live) if live else None,origin=w.get("origin_build"),
         networks=w["networks"],profiles=w.get("profiles",{}),policies=w["policies"],pool_count=len({n["name"] for t in w["templates"].values() for n in t["base"].get("proxies",[])}),
+        intent={"mode":intent["mode"],"mode_name":MODES[intent["mode"]],"asked":bool(intent.get("asked")),"business":intent.get("business",[])},
         templates=[dict(id=k,policy=t["policy"],name=t["name"],engine=t["engine"],platform=t["platform"],rules=len(t["order"]),
                         nodes=len(t["base"].get("proxies",[])),groups=[g["name"] for g in t["base"].get("proxy-groups",[])]) for k,t in w["templates"].items()],
-        devices=[dict(id=k,**d) for k,d in w["devices"].items()],
-        rule_state=w.get("rule_state",{}),rules=w["rules"],resources=[{"name":k,"format":r["format"],"behavior":r["behavior"],"kind":r.get("kind","inline"),"repo_sha":r.get("repo_sha"),"managed":bool(r.get("managed")),"remote":bool(r.get("url"))} for k in displayed(c,"resources",w["resources"]) for r in [w["resources"][k]]],
-        sources=[{"id":k,"pending":k in pending,**{x:v.get(x) for x in ("name","managed","snapshot_count","interval","template","group","scope")}, "checked":checks[k]["at"] if k in checks else None,"issue":checks[k]["error"] if k in checks else ""} for k in displayed(c,"sources",w["sources"]) for v in [w["sources"][k]]],
+        devices=devices,
+        rule_state=w.get("rule_state",{}),rules=w["rules"],resources=[{"name":k,"format":r["format"],"behavior":r["behavior"],"kind":r.get("kind","inline"),"repo_sha":r.get("repo_sha"),"managed":bool(r.get("managed")),"remote":bool(r.get("url")),"maintenance":r.get("maintenance") or ("studio" if r.get("managed") else "manual"),"checked":checks[("resource",k)]["at"] if ("resource",k) in checks else None,"issue":checks[("resource",k)]["error"] if ("resource",k) in checks else ""} for k in displayed(c,"resources",w["resources"]) for r in [w["resources"][k]]],
+        sources=[{"id":k,"pending":k in pending,**{x:v.get(x) for x in ("name","managed","snapshot_count","interval","template","group","scope")},"maintenance":v.get("maintenance") or ("studio" if v.get("managed") else "manual"),"checked":checks[("source",k)]["at"] if ("source",k) in checks else None,"issue":checks[("source",k)]["error"] if ("source",k) in checks else ""} for k in displayed(c,"sources",w["sources"]) for v in [w["sources"][k]]],
         releases=[dict(r) for r in c.execute("SELECT id,revision,at,actor,EXISTS(SELECT 1 FROM catalogs WHERE catalogs.release=releases.id) AS unified FROM releases ORDER BY id DESC LIMIT 30")],
-        auto=dict(c.execute("SELECT enabled,error FROM automation").fetchone()))
+        auto=dict(c.execute("SELECT enabled,error FROM automation").fetchone()),
+        publishedProfiles=published_profiles,liveIntent=published_intent)
 
 def template_detail(t,w=None,tid=None):
     owned=inventory.owners(w,tid) if w else {}
@@ -117,6 +155,23 @@ def edit(c,actor,rev,op,p):
         pid=uid("p");w["policies"][pid]={"name":tmpl["name"],"order":order.copy()};tmpl["policy"]=pid
         cc.compile_template(w,tmpl);tid=uid("t");templates[tid]=tmpl
         w.setdefault("profiles",{})[uid("platform-")]={"name":tmpl["name"],"platform":tmpl["platform"],"adapters":{eng:tid},"policy":pid}
+    elif op=="intent_save":
+        from . import intent
+        intent.save(w,p)
+    elif op=="scenario_save":
+        name=label(p["name"]);request=p.get("request") or {}
+        if not isinstance(request,dict) or not any(request.get(k) for k in ("domain","ip","process","url","user_agent")):
+            raise ValueError("请填写要保存的请求特征")
+        rows=[row for row in w.setdefault("scenarios",[]) if row["name"]!=name]
+        if len(rows)>=20:raise ValueError("最多保存 20 个场景，请先删除旧场景")
+        rows.append({"id":uid("sc-"),"name":name,"request":{k:request.get(k) for k in ("domain","ip","port","src_ip","src_port","process","network","url","user_agent") if request.get(k) not in (None,"")},
+                     "target":p.get("target",""),"engine":p.get("engine",""),"network":p.get("network","default")})
+        w["scenarios"]=rows
+    elif op=="scenario_remove":
+        w["scenarios"]=[row for row in w.get("scenarios",[]) if row["id"]!=p["id"]]
+    elif op=="tuning_apply":
+        from . import tuning
+        tuning.apply(w,p)
     elif op=="source_save":
         sid=p.get("id") or uid("s")
         existing=w["sources"].get(sid,{})
@@ -129,7 +184,11 @@ def edit(c,actor,rev,op,p):
         url=p.get("url") or existing.get("url","")
         if not url.startswith("https://"):raise ValueError("需要 HTTPS 订阅地址")
         schedule=sid not in w["sources"] or url!=existing.get("url")
-        existing.update(name=label(p["name"]),scope=scope,url=url,template=p["template"],group=p["group"],managed=bool(p.get("managed")),interval=max(300,min(604800,int(p.get("interval",21600)))))
+        maint=p.get("maintenance") or existing.get("maintenance") or ("studio" if p.get("managed") else "manual")
+        if maint not in ("studio","manual","external"):raise ValueError("维护方式无效")
+        existing.update(name=label(p["name"]),scope=scope,url=url,template=p["template"],group=p["group"],
+                        maintenance=maint,managed=maint=="studio",
+                        interval=max(300,min(604800,int(p.get("interval",21600)))))
         w["sources"][sid]=existing
         if schedule:c.execute("INSERT OR REPLACE INTO source_refresh_queue VALUES(?,?)",(sid,secrets.token_hex(12)))
     elif op=="resource_bind":
@@ -144,7 +203,8 @@ def edit(c,actor,rev,op,p):
             content=p["content"];content_doc=cc.load(content)
             if not isinstance(content_doc,dict) or not isinstance(content_doc.get("payload"),list) or not content_doc["payload"]:raise ValueError("请提供非空 payload")
             existing=dict(blob=s.put_blob(c,content.encode()),format=fmt,behavior=beh);w["resources"][name]=existing
-        existing.update(managed=bool(p.get("managed")) and bool(url or existing.get("url")),interval=86400)
+        existing.update(managed=bool(p.get("managed")) and bool(url or existing.get("url")),interval=86400,
+                        maintenance=p.get("maintenance") or ("studio" if p.get("managed") and (url or existing.get("url")) else existing.get("maintenance") or "manual"))
         if url:existing["url"]=url;existing["kind"]="remote"
         if t:
             import hashlib
@@ -154,6 +214,11 @@ def edit(c,actor,rev,op,p):
         order=p["order"]
         if not isinstance(order,list) or set(order)-rules.keys(): raise ValueError("规则标识无效")
         t["order"]=order; cc.compile_template(w,t)
+    elif op=="rule_dedupe":
+        from .rule_equiv import verify
+        removed=verify(w,p["template"],p.get("remove"))
+        t["order"]=[rid for rid in t["order"] if rid not in removed]
+        cc.compile_template(w,t)
     elif op=="rule_save":
         line=p["line"].strip()
         if not line or len(line)>1500 or "\n" in line or len(line.split(","))<2: raise ValueError("请输入完整的一行规则")
@@ -197,17 +262,24 @@ def edit(c,actor,rev,op,p):
             if not g:raise ValueError("部分目标没有同名策略组，请选择单个目标")
             for n in nodes:
                 if not isinstance(n,dict) or not n.get("type") or not n.get("server") or not 1<=int(n.get("port",0))<=65535:raise ValueError("节点字段无效")
-                tmp["base"].setdefault("proxies",[]).append(copy.deepcopy(n));g.setdefault("proxies",[]).append(label(n["name"]))
+                tmp["base"].setdefault("proxies",[]).append(copy.deepcopy(n))
+            place_members(w,g,[label(n["name"]) for n in nodes])
+            from .intent import sync_groups
+            sync_groups(w)
             cc.compile_template(w,tmp)
     elif op in ("node_add","node_batch"):
         members=next((g for g in t["base"]["proxy-groups"] if g["name"]==p["group"]),None)
         if not members: raise ValueError("目标策略组不存在")
         nodes=p["nodes"] if op=="node_batch" else [p["node"]]
         if not isinstance(nodes,list) or not nodes or len(nodes)>3000:raise ValueError("节点数量无效")
+        added=[]
         for n in nodes:
             if not isinstance(n,dict) or not n.get("server") or not n.get("type") or not 1<=int(n.get("port",0))<=65535: raise ValueError("节点缺少协议、地址或有效端口")
             name=label(n["name"])
-            t["base"].setdefault("proxies",[]).append(n); members.setdefault("proxies",[]).append(name)
+            t["base"].setdefault("proxies",[]).append(n); added.append(name)
+        place_members(w,members,added)
+        from .intent import sync_groups
+        sync_groups(w)
         cc.compile_template(w,t)
     elif op=="node_remove":
         name=p["name"]
@@ -220,11 +292,58 @@ def edit(c,actor,rev,op,p):
     elif op=="device_save":
         did=p.get("id") or uid("d")
         if p.get("id") and did not in devices: raise ValueError("设备不存在")
-        if did not in devices: s.new_token(c,did)
-        network=p.get("network","default")
+        existing=devices.get(did,{})
+        tid=p["template"]
+        if tid not in templates: raise ValueError("请选择有效的平台模板")
+        t=templates[tid]
+        from .device import format_of,engines_for
+        profile=p.get("profile") or existing.get("profile") or next((k for k,v in w.get("profiles",{}).items() if tid in v["adapters"].values()),None)
+        pf=w.get("profiles",{}).get(profile)
+        engine=p.get("engine") or existing.get("engine") or t["engine"]
+        if engine not in engines_for(t["platform"],pf):
+            raise ValueError("此平台不能使用该客户端，请选择列表中的格式")
+        network=p.get("network") or existing.get("network") or "default"
         if network not in w["networks"]:raise ValueError("线路方案不存在")
-        profile=next((k for k,v in w.get("profiles",{}).items() if p["template"] in v["adapters"].values()),None)
-        devices[did]=dict(name=label(p["name"]),enabled=bool(p.get("enabled",True)),template=p["template"],profile=profile,engine=t["engine"],network=network)
+        if did not in devices:
+            s.new_token(c,did)
+        elif existing.get("engine") and format_of(existing["engine"])!=format_of(engine):
+            # A stable address must never silently switch syntax. The old URL is retired.
+            if not p.get("reissue"):
+                raise ValueError("从 "+existing["engine"]+" 换到 "+engine+" 会改变配置语法。确认后将为这台设备更换令牌并重新导入，原地址立即失效。")
+            s.new_token(c,did)
+            c.execute("INSERT INTO device_receipts(device,at,kind,client,detail) VALUES(?,?,?,?,?)",
+                      (did,int(__import__("time").time()),"reissue",engine,"换格式，旧地址已撤销"))
+        overrides=p.get("overrides",existing.get("overrides")) or {}
+        if p.get("clear_overrides"):overrides={}
+        from .device import valid_overrides
+        overrides=valid_overrides(w,overrides)
+        app=str(p.get("app") or existing.get("app") or "")[:40]
+        if app and not __import__("re").fullmatch(r"[a-z0-9_-]{1,40}",app):raise ValueError("客户端标识无效")
+        devices[did]=dict(name=label(p["name"]),enabled=bool(p.get("enabled",True)),template=tid,profile=profile,
+                          engine=engine,app=app,network=network,format=format_of(engine),overrides=overrides,
+                          bound_at=existing.get("bound_at") or int(__import__("time").time()))
+    elif op=="device_preference":
+        did=p["id"]
+        if did not in devices:raise ValueError("设备不存在")
+        from .device import valid_overrides
+        current=devices[did].get("overrides") or {}
+        if p.get("clear"):
+            current={}
+        else:
+            network=p.get("network") or devices[did].get("network","default")
+            plan=dict(current.get(network,{}))
+            if "group" in p:
+                group=p["group"]
+                groups={g["name"] for t in templates.values() for g in t["base"].get("proxy-groups",[])}
+                if group not in groups:raise ValueError("策略组不存在")
+                entry=dict(plan.get("groups",{}))
+                prefer=p.get("prefer") or []
+                if p.get("type")==None and not prefer:entry.pop(group,None)
+                else:entry[group]={"type":p.get("type") or "","prefer":prefer}
+                plan["groups"]=entry
+            if "prefer" in p and "group" not in p:raise ValueError("请选择要调整的策略组")
+            current[network]=plan
+        devices[did]["overrides"]=valid_overrides(w,current)
     elif op=="device_rotate":
         if p["id"] not in devices: raise ValueError("设备不存在")
         s.new_token(c,p["id"])

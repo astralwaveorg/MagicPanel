@@ -1,5 +1,7 @@
 import {api,choices,entries,lines,type State,type Detail,type Form,type Field,type Option} from './net'
-type Ctx={s:State,d:Detail,profile:string,target:string,network:string,open:(f:Form)=>void,refresh:()=>Promise<void>,notify:(s:string)=>void}
+import {formats} from './formats'
+import {clients} from './clients'
+type Ctx={s:State,d:Detail,profile:string,target:string,network:string,engine:string,open:(f:Form)=>void,refresh:()=>Promise<void>,notify:(s:string)=>void}
 export async function act(action:string,id:string,c:Ctx){
  const {s,d,profile,target,network,open,refresh,notify}=c, p=s.profiles[profile], net=s.networks[network]
  const revision=s.revision,edit=async(op:string,data:unknown)=>{await api('edit',{op,data,revision});await refresh();notify('草稿已保存')}
@@ -72,14 +74,69 @@ export async function act(action:string,id:string,c:Ctx){
  }
  if(action==='add-node')open({title:'导入节点',desc:'粘贴节点链接或 YAML，在本地转换后预览。',fields:[f('text','节点信息','','area'),sel('group','加入策略组',groupOpts),sel('scope','范围',[['policy','共用方案的所有平台'],['target',p.name+' / '+d.engine]])],action:'识别并预览',run:async v=>present(await api('node-preview',{...v,template:target}))})
  if(action==='ai')open({title:'配置助手',desc:'节点凭据在本地处理。MiniMax 根据规则和组的摘要给出建议，不直接发布。',fields:[sel('mode','任务',[['rule','用自然语言写规则'],['node','识别节点并建议分组'],['diagnose','诊断配置问题'],['optimize','检查并优化规则']]),f('text','描述意图，或在节点模式粘贴节点数据','','area')],action:'生成建议',run:async v=>present(await api('assistant',{...v,template:target}))})
- if(action==='preview'){const r=await api('preview/'+target+'?network='+network);open({title:p.name+' · '+net.name,desc:r.rules+' 条规则，'+r.nodes+' 个节点，'+r.resources+' 份规则资源。修改范围：'+(r.sections.join('、')||'无')+'。',fields:r.added.length||r.removed.length?[f('diff','规则变化',[...r.added.map((x:string)=>'+ '+x),...r.removed.map((x:string)=>'− '+x)].join('\n'),'area')]:[],action:'完成',run:()=>{}})}
+ if(action==='preview'){const r=await api('preview/'+target+'?network='+network);const moved=(r.moved||[]).map((m:any)=>m.line+'\n  第 '+m.from+' 位 → 第 '+m.to+' 位');const given=(r.added||[]).map((x:string)=>'+ '+x).concat((r.removed||[]).map((x:string)=>'− '+x));const samples=(r.samples||[]).filter((x:any)=>x.changed).map((x:any)=>x.request+'：'+(x.before.line||'无')+' → '+(x.after.line||'无'));const fields:Field[]=[];if(moved.length)fields.push(f('moved','移动的规则',moved.join('\n'),'area'));if(given.length)fields.push(f('diff','新增与删除',given.join('\n'),'area'));if(samples.length)fields.push(f('samples','示例请求的首个命中变化',samples.join('\n'),'area'));open({title:p.name+' · '+net.name,desc:r.rules+' 条规则，'+r.nodes+' 个节点，'+r.resources+' 份规则资源。'+(r.affects==='matching'?'比较的是实际匹配顺序。':'没有匹配顺序变化。')+(r.fallback?.before!==r.fallback?.after?'兜底规则位置发生变化，请核对。':'兜底固定在末尾。'),fields,action:'完成',run:()=>{}})}
  if(action==='publish'){const request=crypto.randomUUID();confirm('发布当前草稿','将校验所有平台和所有线路，通过后统一更新订阅。',async()=>{await api('release',{revision,expected:s.live.id,request});await refresh();notify('已发布')},'校验并发布')}
  if(action==='auto')confirm('自动发布',s.auto.enabled?'暂停自动发布，保留当前生效配置。':'今后保存有效草稿后将自动构建发布。',async()=>{await api('automation',{enabled:!s.auto.enabled});await refresh()})
  if(action==='rollback')confirm('恢复版本 #'+id,'订阅将指向该版本，同时暂停自动发布。',async()=>{await api('rollback',{release:Number(id),expected:s.live.id});await refresh()})
  if(action==='advanced'){open({title:'客户端高级设置',desc:p.name+' · '+d.engine+'，此处只修改引擎设置。',fields:[f('settings','设置 JSON',JSON.stringify(d.settings,null,2),'area')],run:v=>edit('template_edit',{template:target,name:d.name,groups:d.groups,settings:JSON.parse(v.settings)})})}
  if(action==='yaml'){const r=await api('templates/'+target+'/yaml?network='+network);open({title:'候选配置',desc:'预览包含节点凭据。正式订阅会引用本次发布的规则集。',fields:[f('yaml','YAML',r.yaml,'area')],action:'完成',run:()=>{}})}
- if(action==='source'){const src=s.sources.find(x=>x.id===id);open({title:src?'绑定订阅来源':'添加订阅来源',desc:'内容更新时写入草稿。地址不发送到公共服务。',fields:[f('name','来源名称',src?.name),f('url','订阅地址（留空保留原地址）','','password'),sel('group','加入策略组',src?.template?choices(s.templates.find(t=>t.id===src.template)?.groups||[]):groupOpts,src?.group),sel('scope','将来源应用到',[['policy','共用方案的所有平台'],['target','仅当前引擎']],src?.scope||(src?.template?'target':'policy')),f('interval','刷新间隔（秒）',String(src?.interval||21600)),sel('managed','自动刷新',[['yes','开启'],['no','关闭']],src?.managed?'yes':'no')],run:v=>edit('source_save',{...v,id:id||null,template:src?.template||target,managed:v.managed==='yes'})})}
+ if(action==='device-new'||action==='device-edit'){
+  const dev=id?s.devices.find(x=>x.id===id):undefined
+  open({title:dev?'设备设置':'添加设备',desc:'设备使用自己的令牌；撤销一台不影响其他设备。',fields:[f('name','设备别名',dev?.name||''),sel('profile','平台',entries(s.profiles).map(([k,v])=>[k,v.name] as Option),dev?.profile||profile)],action:'下一步',run:v=>{
+   const chosen=v.profile,platform=chosen.replace('platform-','')
+   const appOpts=clients.filter(c=>c.os.includes(platform)).map(c=>[c.id,c.name+'（'+c.engine+'）'] as Option)
+   const defaultApp=(dev?.app&&appOpts.some(o=>o[0]===dev.app)?dev.app:appOpts.find(o=>clients.find(c=>c.id===o[0])?.engine===dev?.engine)?.[0])||appOpts[0]?.[0]||''
+   open({title:(v.name||'新设备')+' · 客户端',desc:'选择这台设备实际使用的应用；同一格式内换应用保留地址，换成另一种语法时会更换令牌并需要重新导入。',fields:[
+    sel('app','客户端应用',appOpts,defaultApp),
+    sel('network','默认线路',nets,dev?.network||network),
+    sel('enabled','状态',[['yes','启用'],['no','停用']],dev?.enabled===false?'no':'yes')
+   ],action:'保存设备',run:async a=>{
+    const pf=s.profiles[chosen],chosenClient=clients.find(c=>c.id===a.app)
+    if(!chosenClient)throw Error('请选择这台设备实际使用的客户端')
+    const engine=chosenClient.engine
+    const data:any={id:dev?.id,name:v.name,profile:chosen,engine,app:chosenClient.id,network:a.network,enabled:a.enabled==='yes',template:pf.adapters[engine]||pf.adapters.stash||pf.adapters.mihomo||Object.values(pf.adapters)[0]}
+    try{await api('edit',{revision:s.revision,op:'device_save',data});await refresh();notify(dev?'设备已更新':'设备已添加')}
+    catch(e){
+     if(!String((e as Error).message).includes('重新导入'))throw e
+     open({title:'更换配置格式',desc:'这台设备的旧地址会立即失效，需要在 '+a.engine+' 中重新导入。',fields:[],action:'确认更换并重新导入',run:async()=>{await api('edit',{revision:s.revision,op:'device_save',data:{...data,reissue:true}});await refresh();notify('已更换格式，旧地址已失效')}})
+    }
+   }})
+  }})
+ }
+ if(action==='device-preference'){
+  const dev=s.devices.find(x=>x.id===id);if(!dev)throw Error('设备不存在')
+  const policy=s.profiles[dev.profile]?.policy,groups=[...new Set(s.templates.filter(t=>t.policy===policy).flatMap(t=>t.groups))]
+  const current=dev.overrides?.[dev.network||'default']?.groups?.[groups[0]]?.prefer||[]
+  open({title:'线路例外 · '+dev.name,desc:'只影响这台设备在「'+(s.networks[dev.network||'default']?.name||'默认线路')+'」上的选择；共享配置和其他设备不变。',fields:[
+   sel('group','业务策略组',choices(groups),groups[0]),
+   sel('type','选择方式',[['','继承模板'],['select','手动选择'],['fallback','按序故障切换'],['url-test','延迟优选']],dev.overrides?.[dev.network||'default']?.groups?.[groups[0]]?.type||''),
+   order('prefer','这台设备的优先成员',choices([...new Set([...groups,'DIRECT','REJECT'])]),current),
+   sel('clear','清除此线路的设备例外',[['no','保留'],['yes','清除']])
+  ],run:a=>edit('device_preference',{id:dev.id,network:dev.network||'default',group:a.group,type:a.type,prefer:lines(a.prefer),clear:a.clear==='yes'})})
+ }
+ if(action==='device-feedback'){
+  const dev=s.devices.find(x=>x.id===id);if(!dev)throw Error('设备不存在')
+  const summary=await api('devices/'+dev.id+'/feedback')
+  const last=(summary.imports||[]).slice(0,3).map((x:any)=>new Date(x.at*1000).toLocaleString()+' · '+x.client+' '+x.version+' · 接受 '+x.accepted+' 条').join('；')
+  open({title:'回执与反馈 · '+dev.name,desc:'采集默认关闭，只保存规则命中次数和版本，不保存域名或浏览记录。当前 '+summary.samples+' 条命中摘要，保留 '+summary.settings.retention_days+' 天。'+(last?' 最近导入：'+last:'')+' 设备实际是否已应用仍以「已应用」回执为准。',fields:[
+   sel('enabled','本地反馈采集',[['no','关闭'],['yes','开启']],summary.settings.enabled?'yes':'no'),
+   f('retention','保存天数（1–90）',String(summary.settings.retention_days)),
+   f('client','客户端','mihomo'),f('version','客户端版本'),
+   f('release','配置内容版本',String(dev.download_release||s.live?.id||'')),
+   f('content','Mihomo /connections JSON（可留空）','','area'),
+   sel('clear','清除已保存的反馈',[['no','保留'],['yes','清除']])
+  ],action:'保存并导入',run:async v=>{
+   await api('devices/'+dev.id+'/feedback/settings',{enabled:v.enabled==='yes',retention_days:Number(v.retention)})
+   if(v.clear==='yes'){await api('devices/'+dev.id+'/feedback/clear',{});notify('已清除这台设备的反馈')}
+   else if(v.content.trim()){
+    const r=await api('devices/'+dev.id+'/feedback',{content:v.content,client:v.client,version:v.version,content_release:Number(v.release)})
+    notify('已导入 '+r.accepted+' 条命中摘要，'+r.unknown+' 条无法归属')
+   }else notify('反馈设置已保存')
+   await refresh()
+  }})
+ }
+ if(action==='source'){const src=s.sources.find(x=>x.id===id);open({title:src?'绑定订阅来源':'添加订阅来源',desc:'内容更新时写入草稿。地址不发送到公共服务。托管来源会按周期刷新，外部维护的来源不会被接管。',fields:[f('name','来源名称',src?.name),f('url','订阅地址（留空保留原地址）','','password'),sel('group','加入策略组',src?.template?choices(s.templates.find(t=>t.id===src.template)?.groups||[]):groupOpts,src?.group),sel('scope','将来源应用到',[['policy','共用方案的所有平台'],['target','仅当前引擎']],src?.scope||(src?.template?'target':'policy')),sel('maintenance','维护方式',[['studio','Studio 托管（定时刷新）'],['manual','手动刷新'],['external','外部维护（不接管）']],src?.maintenance||(src?.managed?'studio':'manual')),f('interval','刷新间隔（秒）',String(src?.interval||21600))],run:v=>edit('source_save',{...v,id:id||null,template:src?.template||target,managed:v.maintenance==='studio'})})}
  if(action==='source-refresh'||action==='resource-refresh'){try{const r=await api('refresh',{kind:action==='source-refresh'?'source':'resource',key:id});notify((r.changed?'快照已更新':'已检查，内容未变')+(typeof r.nodes==='number'?' · '+r.nodes+' 个节点':''))}finally{await refresh()}}
  if(action==='resource-edit'){const r=await api('resources/'+encodeURIComponent(id));open({title:'编辑远程规则',desc:s.resources.find(x=>x.name===id)?.remote?id+' · 保存正文将改用本地快照，停止从原地址刷新。':id,fields:[f('content','YAML · payload',r.content,'payload')],run:v=>edit('resource_edit',{name:id,content:v.content})})}
- if(action==='resource-new'){let r=s.resources.find(v=>v.name===id);open({title:'设置远程规则',fields:[f('name','资源名称',id),sel('format','格式',choices(['yaml','mrs']),r?.format),sel('behavior','行为',choices(['domain','ipcidr','classical']),r?.behavior),f('url','远程 HTTPS 地址（可留空）'),sel('managed','每日刷新',[['no','关闭'],['yes','开启']]),...(!r?[f('content','初始 YAML','payload:\n  - example.com','area')]:[])],run:v=>edit('resource_bind',{...v,template:target,managed:v.managed==='yes'})})}
+ if(action==='resource-new'){let r=s.resources.find(v=>v.name===id);open({title:'设置远程规则',fields:[f('name','资源名称',id),sel('format','格式',choices(['yaml','mrs']),r?.format),sel('behavior','行为',choices(['domain','ipcidr','classical']),r?.behavior),f('url','远程 HTTPS 地址（可留空）'),sel('managed','每日刷新',[['no','关闭'],['yes','开启']],r?.managed?'yes':'no'),...(!r?[f('content','初始 YAML','payload:\n  - example.com','area')]:[])],run:v=>edit('resource_bind',{...v,template:target,managed:v.managed==='yes'})})}
 }
