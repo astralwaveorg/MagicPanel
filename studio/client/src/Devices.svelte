@@ -9,7 +9,7 @@
  let links=$state<Record<string,string>>({})
  const stages:Record<string,string>={draft:'尚未发布',published:'已发布',downloaded:'设备已拉取',confirmed:'设备已确认',observed:'已收到命中反馈'}
  const readinessLabels:Record<string,string>={ready:'可以导入',direct:'纯直连',direct_with_exceptions:'仍有代理例外',no_proxy:'没有代理出口',direct_only:'默认出口是直连',blocked:'不可交付',retained:'沿用旧版',partial:'部分组无候选',missing:'尚未发布'}
- $effect(()=>{mode=workspace.intent?.mode||'proxy'})
+ let sourceId=$state('')
  $effect(()=>{if(workspace.devices.length)void loadPlan()})
  async function loadPlan(){const d=workspace.devices[0];if(!d)return;try{plan=await api('plan?'+new URLSearchParams({template:d.template,network:d.network||'default'}))}catch{plan=null}}
  let sources=$derived(workspace.sources||[])
@@ -23,28 +23,26 @@
   return {label:'设备已登记',action:'',why:''}
  }
  let head=$derived(primary())
- function openSource(){wizard=true;error=''}
+ function openSource(){mode=workspace.intent.mode;sourceId='';wizard=true;error=''}
  async function revision(){return (await api<State>('state')).revision}
  async function onboard(){
   const wantSource=Boolean(url.trim())
   if(wantSource&&(!name.trim()||!url.trim().startsWith('https://'))){error='请填写来源名称和 HTTPS 订阅地址';return}
   if(!wantSource&&mode!=='direct'){error='代理或分流需要先接入来源；只做纯直连可以留空地址';return}
+  if(busy)return
+  if(wantSource&&!sourceId)sourceId='s'+Array.from(crypto.getRandomValues(new Uint8Array(12)),n=>n.toString(16).padStart(2,'0')).join('')
+  const id=sourceId, data=wantSource?{id,mode,name:name.trim(),url:url.trim(),group:'默认出口',scope:'policy',template:workspace.templates[0]?.id,maintenance:managed==='yes'?'studio':'manual',interval:Number(interval)||21600}:{mode}
   busy=true;error=''
   try{
-   if(wantSource){
-    await api('edit',{revision:await revision(),op:'source_save',data:{name:name.trim(),url:url.trim(),group:'默认出口',scope:'policy',template:workspace.templates[0]?.id,managed:managed==='yes',maintenance:managed==='yes'?'studio':'manual',interval:Number(interval)||21600}})
-    await refresh()
-   }
-   await api('edit',{revision:await revision(),op:'intent_save',data:{mode}})
+   await api('edit',{revision:await revision(),op:wantSource?'onboard_save':'intent_save',data})
    await refresh()
    if(wantSource){
-    const saved=(await api<State>('state')).sources.slice(-1)[0]
-    try{if(saved)await api('refresh',{kind:'source',key:saved.id})}
+    try{await api('refresh',{kind:'source',key:id})}
     catch(e){await refresh();error='来源已保存，但首次抓取失败：'+(e as Error).message+'。可以修改地址后重试，或到「节点来源」查看原因。';return}
     await refresh()
    }
    wizard=false
-   notify(wantSource?'来源已接入并完成一次抓取检查':'已保存纯直连偏好，可以直接领取')
+   notify(wantSource?'来源已接入；发布后即可按所选偏好领取':'已保存纯直连偏好；发布后即可领取')
   }catch(e){error=(e as Error).message}finally{busy=false}
  }
  async function copyDevice(d:any){
@@ -83,13 +81,13 @@
  {:else if head.action==='device-new'}<button class="solid" onclick={()=>go('device-new')}>添加设备</button>
  {:else if pending}<span class="tag">正在检查</span>{/if}</div>
  {#if wizard}
- <div class="choice-row"><label>上网偏好<select aria-label="上网偏好" bind:value={mode}><option value="direct">纯直连（先不经过代理）</option><option value="proxy">默认代理（节点优先，直连兜底）</option><option value="split">按业务分流（会议、视频等单独选出口）</option></select></label>
- <label>来源名称<input aria-label="来源名称" bind:value={name} placeholder="例如：自用机场"></label></div>
- <label>订阅地址（纯直连可留空）<input aria-label="订阅地址（HTTPS）" bind:value={url} type="password" autocomplete="off" placeholder="https://…"></label>
- <p class="intro">{mode==='direct'?'纯直连会生成一份只含直连与明确拒绝的配置，可以立即领取；没有来源也能从这里开始。':mode==='split'?'接入后到「分流策略」填写业务域名；未填业务时先按默认代理处理。':'取得合格节点后，默认出口会指向节点，直连保留为兜底。'}</p>
+ <div class="choice-row"><label>上网偏好<select disabled={busy} aria-label="上网偏好" bind:value={mode}><option value="direct">纯直连（先不经过代理）</option><option value="proxy">默认代理（节点优先，直连兜底）</option><option value="split">按业务分流（会议、视频等单独选出口）</option></select></label>
+ <label>来源名称<input disabled={busy} aria-label="来源名称" bind:value={name} placeholder="例如：自用机场"></label></div>
+ <label>订阅地址（纯直连可留空）<input disabled={busy} aria-label="订阅地址（HTTPS）" bind:value={url} type="password" autocomplete="off" placeholder="https://…"></label>
+ <p class="intro">{mode==='direct'?'纯直连会生成一份只含直连与明确拒绝的配置，发布后即可领取；没有来源也能从这里开始。':mode==='split'?'接入后到「分流策略」填写业务域名；未填业务时先按默认代理处理。':'取得合格节点后，默认出口会指向节点，直连保留为兜底。'}</p>
  <details bind:open={advanced}><summary>维护方式与刷新周期</summary>
-  <div class="choice-row"><label>维护方式<select bind:value={managed}><option value="yes">Studio 托管（推荐，定时刷新）</option><option value="no">手动刷新</option></select></label>
-  <label>刷新间隔（秒）<input bind:value={interval} inputmode="numeric"></label></div>
+  <div class="choice-row"><label>维护方式<select disabled={busy} bind:value={managed}><option value="yes">Studio 托管（推荐，定时刷新）</option><option value="no">手动刷新</option></select></label>
+  <label>刷新间隔（秒）<input disabled={busy} bind:value={interval} inputmode="numeric"></label></div>
   <p class="intro">托管来源会按周期自动抓取；抓取失败时保留上一次可用快照。已经在别处维护的来源请选择手动。</p>
  </details>
  <div class="actions"><button class="solid" disabled={busy||(mode!=='direct'&&(!name.trim()||!url.trim()))} onclick={onboard}>{busy?'正在接入…':'接入并检查'}</button><button disabled={busy} onclick={()=>wizard=false}>取消</button></div>

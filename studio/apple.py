@@ -202,6 +202,16 @@ def conf_parts(text):
     return rules,groups,proxies
 
 
+def routing_facts(text):
+    from .intent import describe_egress,proxy_exceptions
+    rules,groups,proxies=conf_parts(text)
+    names={"DIRECT","REJECT",*groups,*proxies}
+    for group in groups.values():
+        group["proxies"]=[n for n in group["proxies"] if n in names]
+    cfg={"rules":rules,"proxy-groups":list(groups.values()),"proxies":[{"name":n} for n in proxies]}
+    return {"native_routing_version":1,"egress":describe_egress(cfg),"proxy_exceptions":proxy_exceptions(cfg)}
+
+
 class UnrepresentableNode(ValueError):
     pass
 
@@ -259,4 +269,5 @@ def build(c,cfg,kind,extra=(),platform=None):
             lines.append(l)
         else:lines.append(rule(l,kind))
     if not lines[-1].startswith("FINAL,"):raise ValueError("缺少最终分流规则")
-    return {"config":s.put_blob(c,("\n".join(lines)+"\n").encode()),"resources":sorted(assets),"resource_names":asset_names,"desktop_rules_skipped":skipped,"format":"conf","nodes":len(cfg.get("proxies",[]))-dropped,"excluded":dropped,"empty":empty}
+    text="\n".join(lines)+"\n"
+    return {**routing_facts(text),"config":s.put_blob(c,text.encode()),"resources":sorted(assets),"resource_names":asset_names,"desktop_rules_skipped":skipped,"format":"conf","nodes":len(cfg.get("proxies",[]))-dropped,"excluded":dropped,"empty":empty}

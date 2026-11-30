@@ -9,6 +9,8 @@ import secrets
 import time
 from uuid import uuid4
 
+from studio.journey import recent_window
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -344,9 +346,9 @@ def test_r11_overlapping_snapshots_count_each_connection_once(db):
     h.get("/feed/" + token + "/config.yaml").raise_for_status()
     h.post("/api/devices/" + did + "/feedback/settings", json={"enabled": True}).raise_for_status()
     rid = state(h)["live"]["id"]
-    first = h.post("/api/devices/" + did + "/feedback", json={"content": _snapshot(12, "2026-11-29T08:00:00.000000+08:00", "c"),
+    first = h.post("/api/devices/" + did + "/feedback", json={"content": _snapshot(12, recent_window(8), "c"),
                                                              "client": "mihomo", "version": "1", "content_release": rid}).json()
-    second = h.post("/api/devices/" + did + "/feedback", json={"content": _snapshot(13, "2026-11-29T09:00:00.000000+08:00", "c"),
+    second = h.post("/api/devices/" + did + "/feedback", json={"content": _snapshot(13, recent_window(9), "c"),
                                                               "client": "mihomo", "version": "1", "content_release": rid}).json()
     assert [first["accepted"], second["accepted"]] == [12, 1]
     assert second["duplicates"] == 12

@@ -4,11 +4,14 @@
  import type {Target} from './target'
  import Icon from './Icon.svelte'
  let {workspace,target,go,notify,refresh,navigate}:{workspace:State,target:Target,go:(a:string,id?:string)=>Promise<void>,notify:(v:string)=>void,refresh:()=>Promise<void>,navigate:(page:string,t?:Partial<Target>)=>void}=$props()
- type Row={id?:string,name:string,domains:string,process:string,must:boolean}
+ type Row={id?:string,group?:string,name:string,domains:string,process:string,must:boolean}
  let rows=$state<Row[]>([]),mode=$state<Intent['mode']>('proxy'),plan=$state<any>(null),error=$state(''),busy=$state(false)
  let tuning=$state<any>(null),tuneErr=$state(''),netSel=$state('mobile'),groupSel=$state('默认出口'),preferText=$state(''),netType=$state(''),lastApply=$state<any>(null)
  const tid=$derived(`${target.profile}-${target.engine}`)
- $effect(()=>{mode=workspace.intent?.mode||'proxy';rows=(workspace.intent?.business||[]).map(b=>({id:b.id,name:b.name,domains:(b.domains||[]).join('\n'),process:(b.process||[]).join('\n'),must:!!b.must}))})
+ // Polls replace the workspace object even when the saved preference is identical.
+ let savedPreference=$derived(JSON.stringify(workspace.intent))
+ $effect(()=>{const saved:Intent=JSON.parse(savedPreference);mode=saved.mode
+  rows=(saved.business||[]).map(b=>({id:b.id,group:b.group===b.name?undefined:b.group,name:b.name,domains:(b.domains||[]).join('\n'),process:(b.process||[]).join('\n'),must:!!b.must}))})
  onMount(()=>{void loadPlan();void loadTuning()})
  async function loadPlan(){try{plan=await api('plan?'+new URLSearchParams({template:tid,network:target.network}))}catch(e){error=(e as Error).message}}
  async function loadTuning(){tuneErr='';try{tuning=await api('tuning')}catch(e){tuneErr=(e as Error).message}}
@@ -17,7 +20,7 @@
  async function saveIntent(){
   busy=true;error=''
   try{
-   const business:Business[]=rows.filter(r=>r.name.trim()).map(r=>({id:r.id,name:r.name.trim(),domains:lines(r.domains),process:lines(r.process),must:r.must}))
+   const business:Business[]=rows.filter(r=>r.name.trim()).map(r=>({id:r.id,group:r.group,name:r.name.trim(),domains:lines(r.domains),process:lines(r.process),must:r.must}))
    await api('edit',{revision:workspace.revision,op:'intent_save',data:{mode,business}})
    await refresh();await loadPlan();notify('上网偏好已写入草稿')
   }catch(e){error=(e as Error).message}finally{busy=false}
@@ -63,7 +66,7 @@
 {#if error}<div class="error" role="alert">{error} <button onclick={()=>{error='';loadPlan()}}>重试</button></div>{/if}
 <section class="panel">
  <div class="sectionhead"><div><h3>上网偏好</h3><p>偏好会编译成普通策略组和规则，线路与设备例外仍然优先。</p></div></div>
- <div class="filters"><label>偏好<select bind:value={mode}><option value="direct">纯直连</option><option value="proxy">默认代理</option><option value="split">按业务分流</option></select></label>
+ <div class="filters"><label>偏好<select aria-label="偏好" bind:value={mode}><option value="direct">纯直连</option><option value="proxy">默认代理</option><option value="split">按业务分流</option></select></label>
  <label>参照目标<select value={`${target.profile} / ${target.engine}`} disabled><option>{target.profile} / {target.engine}</option></select></label></div>
  {#if mode==='split'}
  <div class="list">{#each rows as row,i}<article><div>
@@ -76,12 +79,12 @@
  <p class="intro">业务域名来自你的输入，不会静默引入远程规则集。进程条件只在能运行桌面进程的模板上生成；iOS 等平台会显示为不支持。</p>
  {:else}
  <div class="actions"><button class="solid" disabled={busy} onclick={saveIntent}>保存偏好</button></div>
- <p class="intro">{mode==='direct'?'所有流量直连，只有明确的拒绝规则会阻断；可以立即领取。':'节点优先参与默认出口，直连作为兜底。没有合格节点时不会显示“代理已就绪”。'}</p>
+ <p class="intro">{mode==='direct'?'默认出口设为直连。发布后，快速领取会检查这份配置是否仍有代理例外。':'节点优先参与默认出口，直连作为兜底。没有合格节点时不会显示“代理已就绪”。'}</p>
  {/if}
 </section>
 {#if plan}
 <section class="panel"><div class="sectionhead"><div><h3>这份配置会怎么走</h3><p>{plan.mode_name} · {plan.template} · {workspace.networks[plan.network]?.name||plan.network}</p></div><button onclick={loadPlan}>重新计算</button></div>
- <div class="list"><article><div><b>兜底出口</b><small>{plan.default?.group||'—'} · {plan.default?.type||'内置'} · {plan.default?.first||'—'}</small><small>{plan.default?.note||''}</small></div><span class="tag">{plan.readiness?.workspace==='ready'?'可导入':plan.readiness?.workspace==='direct'?'纯直连':'待处理'}</span></article>
+ <div class="list"><article><div><b>兜底出口</b><small>{plan.default?.group||'—'} · {plan.default?.type||'内置'} · {plan.default?.first||'—'}</small><small>{plan.default?.note||''}</small></div><span class="tag">{plan.readiness?.state==='direct'?'纯直连':plan.readiness?.claimable?'可导入':'待处理'}</span></article>
  {#if plan.business?.length}{#each plan.business as b}<article><div><b>{b.name}</b><small>{b.group} · {b.members?.join(' → ')||'无候选'}{b.must?' · 必须代理':' · 允许直连'}</small>
   {#each b.samples.slice(0,4) as s}<small>{s.request} → {sampleText(s.result)}</small>{/each}
   {#if b.unsupported}<small class="error">{b.unsupported}</small>{/if}</div></article>{/each}{/if}

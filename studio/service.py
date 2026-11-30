@@ -50,9 +50,10 @@ def summary(c):
                 published_profiles=sorted(json.loads(s.unseal(client_row[0]))["deliveryProfiles"])
     stages=lifecycle(c,w["devices"],manifest,live["id"] if live else None)
     from .intent import readiness
+    from .delivery import published_entry
     for item in devices:
         item.update(stages.get(item["id"],{}))
-        entry=manifest.get(item["id"])
+        entry=published_entry(c,manifest.get(item["id"]))
         item["readiness"]=readiness(entry,published_intent) if entry else {"state":"missing","reason":"这台设备还没有发布产物。","claimable":False}
     return dict(revision=rev,live=dict(live) if live else None,origin=w.get("origin_build"),
         networks=w["networks"],profiles=w.get("profiles",{}),policies=w["policies"],pool_count=len({n["name"] for t in w["templates"].values() for n in t["base"].get("proxies",[])}),
@@ -172,7 +173,10 @@ def edit(c,actor,rev,op,p):
     elif op=="tuning_apply":
         from . import tuning
         tuning.apply(w,p)
-    elif op=="source_save":
+    elif op in ("source_save","onboard_save"):
+        if op=="onboard_save":
+            from . import intent
+            intent.save(w,{"mode":p["mode"]})
         sid=p.get("id") or uid("s")
         existing=w["sources"].get(sid,{})
         scope=p.get("scope",existing.get("scope","target"))

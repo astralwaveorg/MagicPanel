@@ -90,7 +90,7 @@
   return()=>{active=false;clearInterval(poll)}
  })
  $effect(()=>{
-  if(!['nodes','devices','policy'].includes(page))return
+  if(!['nodes','devices','policy','subscription'].includes(page))return
   const timer=setInterval(()=>{if(!document.hidden&&!form&&!busy)s&&api<State>('state').then(x=>{s=x}).catch(()=>{})},12000)
   return()=>clearInterval(timer)
  })

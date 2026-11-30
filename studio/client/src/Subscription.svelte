@@ -1,5 +1,5 @@
 <script lang="ts">
- import {onMount} from 'svelte'
+ import {untrack} from 'svelte'
  import {api,entries,type Profile} from './net'
  import {clients,detected,install,isTextConfig,subscriptionAddress,type Client} from './clients'
  import type {Target} from './target'
@@ -8,21 +8,39 @@
  import RouteArt from './RouteArt.svelte'
  let {notify,rotate,initial='',release,onTarget,engineHint=''}:{notify:(v:string)=>void,rotate:()=>void,initial?:string,release:number,onTarget:(t:Target)=>void,engineHint?:string}=$props()
  let profiles=$state<Record<string,Profile>>({}),networks=$state<Record<string,string>>({}),stats=$state<Record<string,Record<string,{error?:string,nodes?:number,excluded?:number,empty?:number,retained_from?:number,state?:string,reason?:string,claimable?:boolean,egress?:{group?:string,type?:string,first?:string,note?:string}}>>>({})
- let pid=$state(''),app=$state(''),network=$state('default'),name=$state(''),base=$state(''),error=$state(''),shown=$state(false),sorted=$state(false),nodes=$state(false),scv=$state('inherit'),tfo=$state('inherit'),loaded=$state(false),justCopied=$state(false),intent=$state<any>(null)
+ let pid=$state(''),app=$state(''),network=$state('default'),name=$state(''),base=$state(''),error=$state(''),shown=$state(false),sorted=$state(false),nodes=$state(false),scv=$state('inherit'),tfo=$state('inherit'),loaded=$state(false),justCopied=$state(false)
  let more=$state(false),addressOpen=$state(false)
  const osOrder=['windows','macos','ios','android','tvos','linux','openwrt']
  let p=$derived(profiles[pid]),available=$derived(clients.filter(c=>p?.adapters[c.engine]&&c.os.includes(p.platform))),client=$derived(available.find(c=>c.id===app)),engine=$derived(client?.engine||''),native=$derived(isTextConfig(engine))
  let info=$derived(p&&stats[p.adapters[engine]]?.[network])
  let claimable=$derived(info?.claimable??false)
  function pick(id:string,wanted=''){pid=id;if(['linux','openwrt'].includes(profiles[id].platform))more=true;const pf=profiles[id],list=clients.filter(c=>c.os.includes(pf.platform)&&pf.adapters[c.engine]);const defaults:Record<string,string>={macos:'stash',ios:'stash',tvos:'stash',android:'flclash',windows:'verge',linux:'verge'};app=(list.find(c=>c.id===wanted)||list.find(c=>c.engine===engineHint)||list.find(c=>c.id===engineHint)||list.find(c=>c.id===defaults[pf.platform])||list[0])?.id||'';justCopied=false;shown=false}
- async function load(){try{error='';const r=await api('subscription');profiles=r.deliveryProfiles||r.profiles;networks=r.networks;stats=r.stats||{};base=r.base;intent=r.intent;let prefs:any={};try{prefs=JSON.parse(localStorage.getItem('studio.delivery')||'{}')||{}}catch{}
- const start=initial||prefs.pid||'platform-'+detected();pick(profiles[start]?start:Object.keys(profiles)[0],prefs.app);network=networks[prefs.network]?prefs.network:'default';loaded=true}catch(e){error=(e as Error).message}}
- onMount(()=>{load()})
+ let request=0
+ async function load(){
+  const serial=++request
+  try{
+   error='';stats={}
+   const r=await api('subscription')
+   if(serial!==request)return
+   profiles=r.deliveryProfiles||r.profiles;networks=r.networks;base=r.base;stats=r.stats||{}
+   if(!loaded||!profiles[pid]){
+    let prefs:any={};try{prefs=JSON.parse(localStorage.getItem('studio.delivery')||'{}')||{}}catch{}
+    const start=initial||prefs.pid||'platform-'+detected()
+    pick(profiles[start]?start:Object.keys(profiles)[0],prefs.app)
+    network=networks[prefs.network]?prefs.network:'default'
+   }else{
+    if(!clients.some(c=>c.id===app&&c.os.includes(profiles[pid].platform)&&profiles[pid].adapters[c.engine]))pick(pid)
+    if(!networks[network])network='default'
+   }
+   loaded=true
+  }catch(e){if(serial===request)error=(e as Error).message}
+ }
+ $effect(()=>{if(release)untrack(()=>void load())})
  $effect(()=>{if(loaded){try{localStorage.setItem('studio.delivery',JSON.stringify({pid,app,network}))}catch{}}})
  let options=$derived({base,platform:p?.platform,template:pid,network,name,nodes:!native&&nodes,sorted:!native&&sorted,scv:native?'inherit':scv,tfo:engine==='mihomo'?tfo:'inherit'})
  function addressFor(c:Client){
   const artifact=p&&stats[p.adapters[c.engine]]?.[network]
-  return artifact&&!artifact.error?subscriptionAddress(c.engine,options):''
+  return artifact?.claimable&&!artifact.error?subscriptionAddress(c.engine,options):''
  }
  let url=$derived(client?addressFor(client):'')
  let valid=$derived(!name.trim()||(/^[\p{L}\p{N}_ .()（）-]{1,80}$/u.test(name.trim())&&!['.','..'].includes(name.trim())))
@@ -39,13 +57,13 @@
 </script>
 <div class="title"><div><h1>快速领取</h1><p>不登记设备时，用统一地址领取当前生效的配置。登记设备后会得到独立令牌。</p></div><span class="version"><i></i> 生效版本 #{release}</span></div>
 {#if error}<div class="error" role="alert">{error} <button onclick={load}>重试</button></div>{:else if !loaded}<div class="panel placeholder">正在读取订阅…</div>{:else}
-{#if intent?.mode==='direct'}<p class="intro">你的偏好是纯直连：这份配置只包含直连和明确的拒绝规则，可以立即领取。</p>{/if}
+{#if info?.state==='direct'}<p class="intro">你的偏好是纯直连：这份配置只包含直连和明确的拒绝规则，可以立即领取。</p>{/if}
 <div class="delivery-grid"><section class="setup-card">
  <div class="card-heading"><span class="tile"><Icon name="devices"/></span><h2>领取配置</h2></div>
  <fieldset class="platform-picker"><legend>设备平台</legend><div>{#each Object.keys(profiles).filter(k=>k==='platform-'+profiles[k].platform&&(more||!['linux','openwrt'].includes(profiles[k].platform))).sort((a,b)=>osOrder.indexOf(profiles[a].platform)-osOrder.indexOf(profiles[b].platform)) as id}<button aria-pressed={pid===id} class:chosen={pid===id} onclick={()=>pick(id)}><Icon name={profiles[id].platform} size={18}/>{profiles[id].name}</button>{/each}<button aria-expanded={more} onclick={()=>more=!more}>{more?'收起':'其他平台'}</button></div></fieldset>
  {#if entries(profiles).some(([id,pf])=>id!=='platform-'+pf.platform)}<label>平台模板<select aria-label="平台模板" value={pid} onchange={e=>pick(e.currentTarget.value)}>{#each entries(profiles) as [id,pf]}<option value={id}>{pf.name}</option>{/each}</select></label>{/if}
  <div class="choice-row"><label>客户端<select aria-label="客户端" bind:value={app} onchange={()=>{shown=false;justCopied=false}}>{#each available as c}<option value={c.id}>{c.name}</option>{/each}</select></label><label>线路方案<select aria-label="线路方案" bind:value={network}>{#each entries(networks) as [id,n]}<option value={id}>{n}</option>{/each}</select></label></div>
- {#if info?.state&&info.state!=='ready'&&info.state!=='direct'}<p class="error" role="status">还不能作为代理导入：{info.reason}</p>{:else if info?.state==='ready'}<p role="status">配置已就绪：默认出口 {info.egress?.group||'默认出口'} → {info.egress?.first||'节点'}{info.egress?.note?'（'+info.egress.note+'）':''}。这只是服务端的预期，未经设备回执不确认已应用。</p>{/if}
+ {#if info?.state&&info.state!=='ready'&&info.state!=='direct'}<p class="error" role="status">{info.claimable?'':'暂不可领取：'}{info.reason}</p>{:else if info?.state==='ready'}<p role="status">配置已就绪：默认出口 {info.egress?.group||'默认出口'} → {info.egress?.first||'节点'}{info.egress?.note?'（'+info.egress.note+'）':''}。这只是服务端的预期，未经设备回执不确认已应用。</p>{/if}
  {#if info?.retained_from}<p role="status">此客户端沿用发布 #{info.retained_from} 的配置。新节点有无法等价转换的参数。</p>{/if}
  {#if info?.excluded||info?.empty}<p class="error" role="status">本次未分发 {info.excluded||0} 个节点。{info.empty?info.empty+' 个组暂无候选，已设为拒绝连接。':''}</p>{/if}
  {#if info?.error}<p class="error">这份配置无法导入：{info.error}</p>{/if}

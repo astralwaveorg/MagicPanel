@@ -92,19 +92,19 @@ def map_entries(c,entry,entries):
     from . import replay
     view=replay.view(c,entry)
     rules=view["rules"];ids=view["ids"] or [None]*len(rules)
+    from .rule_match import fields, MODIFIERS
     by_prefix={}
     for idx,line in enumerate(rules):
-        by_prefix.setdefault(line.rsplit(",",1)[0]+",",[]).append(idx)
+        parts=fields(line)
+        while len(parts)>2 and parts[-1].lower() in MODIFIERS:parts.pop()
+        by_prefix.setdefault(",".join(parts[:-1])+",",[]).append(idx)
     counts={};unknown=0
     for item in entries:
         prefix=_line_for(item["rule"],item["payload"])
         if prefix is None:
             unknown+=1;continue
-        if item["rule"]=="RuleSet":
-            hits=[i for i,line in enumerate(rules) if line.startswith("RULE-SET,"+item["payload"]+",")]
-        else:
-            hits=by_prefix.get(prefix,[])
-        if not hits:
+        hits=by_prefix.get(prefix,[])
+        if len(hits)!=1:
             unknown+=1;continue
         key=ids[hits[0]] or ("line:"+hashlib.sha256(rules[hits[0]].encode()).hexdigest()[:16])
         counts[key]=counts.get(key,0)+1

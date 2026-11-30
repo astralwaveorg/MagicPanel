@@ -351,7 +351,12 @@ def subscription_info(user=Depends(actor)):
         key=subs.issue(c);_,cat=subs.catalog(c,key)
         _,w=s.workspace(c);intent=ensure_intent(w)
         published=cat.get("intent") or {"mode":"proxy"}
-        stats={tid:{n:{k:v for k,v in e.items() if k in ("error","nodes","excluded","empty","retained_from","incompatible","qualified","optional","egress","proxy_exceptions")}|readiness(e,published) for n,e in nets.items()} for tid,nets in cat["targets"].items()}
+        from .delivery import published_entry
+        public_keys=("error","nodes","excluded","empty","retained_from","incompatible","qualified","optional","egress","proxy_exceptions")
+        def target_stats(raw):
+            entry=published_entry(c,raw)
+            return {k:entry[k] for k in public_keys if k in entry}|readiness(entry,published)
+        stats={tid:{net:target_stats(entry) for net,entry in nets.items()} for tid,nets in cat["targets"].items()}
         return {"base":request_origin.get()+"/sub/"+key,"profiles":cat["profiles"],"deliveryProfiles":cat.get("deliveryProfiles",cat["profiles"]),"networks":cat["networks"],"stats":stats,
                 "intent":{"mode":published["mode"],"mode_name":MODES[published["mode"]],"asked":bool(intent.get("asked"))},
                 "draftIntent":{"mode":intent["mode"],"mode_name":MODES[intent["mode"]],"asked":bool(intent.get("asked"))},
@@ -583,17 +588,13 @@ def plan(template:str,network:str="default",user=Depends(actor)):
     from . import intent
     with s.tx() as c:
         rev,w=s.workspace(c)
-        entry=None
-        try:
-            _,cat=subs.catalog(c,subs.issue(c))
-            entry=cat["targets"].get(template,{}).get(network)
-        except Exception:
-            entry=None
-        try:
-            _,cat=subs.catalog(c,subs.issue(c))
-            published=cat.get("intent")
-        except Exception:
-            published=None
+        from .delivery import published_entry
+        try:_,cat=subs.catalog(c,subs.issue(c))
+        except HTTPException as exc:
+            if exc.status_code!=404:raise
+            cat={"targets":{}}
+        entry=published_entry(c,cat["targets"].get(template,{}).get(network))
+        published=cat.get("intent")
         data=intent.plan(w,template,network,entry,published)
         data.update(revision=rev,scenarios=w.get("scenarios",[]))
         return data
@@ -647,7 +648,8 @@ def device_state(did:str,user=Depends(actor)):
             catalog=c.execute("SELECT body FROM catalogs WHERE release=?",(live[0],)).fetchone()
             if catalog:intent=json.loads(s.unseal(catalog[0])).get("intent") or intent
         stages=dev.lifecycle(c,w["devices"],manifest,live[0] if live else None)
-        entry=manifest.get(did)
+        from .delivery import published_entry
+        entry=published_entry(c,manifest.get(did))
         return {"id":did,"device":w["devices"][did],"lifecycle":stages.get(did,{}),
                 "readiness":readiness(entry,intent) if entry else {"state":"missing","reason":"这台设备还没有发布产物。","claimable":False},
                 "feedback":feedback.summary(c,did),"receipts":dev.receipts(c,did)}

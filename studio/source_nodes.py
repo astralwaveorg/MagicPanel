@@ -63,6 +63,11 @@ def apply(w,key,variants=None,manual=False):
             if any(set(n.get("rules",{}).get("targets",{}).values())&removed for n in w["networks"].values()):
                 raise SourceError("线路规则仍直接引用待移除节点，请先更改去向")
         t["base"]["proxies"]=[fresh.get(n["name"],n) for n in old if n["name"] not in removed]+[n for name,n in fresh.items() if name not in local]
+        from .intent import default_group, ensure
+        direct_default=None
+        if ensure(w)["mode"]=="direct":
+            last=t["order"][-1]
+            direct_default=default_group({"rules":[t.get("resolved_rules",{}).get(last,w["rules"][last])]})
         bound=False
         for g in t["base"]["proxy-groups"]:
             members=g.get("proxies",[]);remaining=[n for n in members if n not in removed]
@@ -72,6 +77,10 @@ def apply(w,key,variants=None,manual=False):
                 guarded.remove(g["name"])
             if g["name"]==row["group"]:
                 bound=True
+                # A source refresh updates inventory, but must not add exits to a direct default.
+                if g["name"]==direct_default:
+                    g["proxies"]=remaining or ["DIRECT"]
+                    continue
                 prior=[name for name in remaining if name not in fresh]
                 if not prior or set(prior)<={"DIRECT","REJECT"}:
                     # The group never selected a proxy. A first usable snapshot becomes the default

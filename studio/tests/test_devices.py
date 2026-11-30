@@ -2,6 +2,8 @@ import json
 import secrets
 import time
 
+from studio.journey import recent_window
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -373,7 +375,8 @@ def test_replay_compares_networks_and_distinguishes_undecidable_from_match(db):
 
 # ---------------------------------------------------------------- D2 反馈
 
-def mihomo_snapshot(entries,start="2026-11-29T10:00:00.000000+08:00",tag="a"):
+def mihomo_snapshot(entries,start=None,tag="a"):
+    if start is None:start=recent_window(10)
     return json.dumps({"downloadTotal":0,"uploadTotal":0,"connections":[
         {"id":tag+"-"+str(i),"metadata":{"host":"","destinationIP":"1.2.3.4","destinationPort":443,"network":"tcp"},
          "rule":rule,"rulePayload":payload,"chains":["默认出口","Tokyo"],"start":start}
@@ -439,8 +442,8 @@ def prime_observations(h,did,rid,entries,start,tag="a"):
 def test_evidence_suggests_a_provably_harmless_move_and_can_be_reverted(db):
     tid,did,rid=feedback_ready(db)
     h=client(db)
-    prime_observations(h,did,rid,[("DomainSuffix","cold.example")]*8,"2026-11-29T08:00:00.000000+08:00","a")
-    prime_observations(h,did,rid,[("DomainSuffix","cold.example")]*16,"2026-11-29T09:00:00.000000+08:00","b")
+    prime_observations(h,did,rid,[("DomainSuffix","cold.example")]*8,recent_window(8),"a")
+    prime_observations(h,did,rid,[("DomainSuffix","cold.example")]*16,recent_window(9),"b")
     view=h.get("/api/tuning").json()
     assert view["samples"]==24
     assert view["suggestions"],view
@@ -471,8 +474,8 @@ def test_hot_broad_rule_is_not_moved_across_a_narrow_exception(db):
         rev,did=add_device(c,rev,"手机",tid,"mihomo")
         rid=cc.publish(c,"owner",rev)
     h=client(db)
-    prime_observations(h,did,rid,[("DomainSuffix","example.com")]*12,"2026-11-29T08:00:00.000000+08:00","a")
-    prime_observations(h,did,rid,[("DomainSuffix","example.com")]*12,"2026-11-29T09:00:00.000000+08:00","b")
+    prime_observations(h,did,rid,[("DomainSuffix","example.com")]*12,recent_window(8),"a")
+    prime_observations(h,did,rid,[("DomainSuffix","example.com")]*12,recent_window(9),"b")
     view=h.get("/api/tuning").json()
     assert not any(s["rule"].startswith("DOMAIN-SUFFIX,example.com") for s in view["suggestions"])
     assert view["diagnostics"] and view["diagnostics"][0]["blocked_by"]["rule"].startswith("DOMAIN,api.example.com")
@@ -483,7 +486,7 @@ def test_hot_broad_rule_is_not_moved_across_a_narrow_exception(db):
 def test_zero_hits_and_thin_evidence_produce_no_action(db):
     tid,did,rid=feedback_ready(db)
     h=client(db)
-    prime_observations(h,did,rid,[("DomainSuffix","cold.example")]*3,"2026-11-29T08:00:00.000000+08:00")
+    prime_observations(h,did,rid,[("DomainSuffix","cold.example")]*3,recent_window(8))
     view=h.get("/api/tuning").json()
     assert view["suggestions"]==[] and view["insufficient"]
     # No suggestion ever deletes a rule.

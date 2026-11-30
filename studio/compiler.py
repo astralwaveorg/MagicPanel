@@ -196,10 +196,10 @@ def publish(c,actor,expected,force=False):
             result=delivery.apple_output(c,cfg,engine,platform,extra,mapping)
         except (ValueError,KeyError,TypeError) as e:
             kept=delivery.retain_conf(c,active["id"],live_devices.get(d["id"]) or {},cfg,engine,extra,
-                                      tid,network,ws.get("source_removals",{})) if active else None
+                                      tid,network,ws.get("source_removals",{}),platform=platform,mapping=mapping) if active else None
             if kept:
                 return {**kept,"engine":engine,"format":"conf","optional":False,"target":tid,"network":network,
-                        "note":"这台设备沿用发布 #"+str(kept.get("retained_from"))+"；新规则或参数无法等价表达"}
+                        "note":"这台设备沿用发布 #"+str(kept.get("retained_from"))+"；已核对规则去向等价"}
             reason=str(e) if isinstance(e,ValueError) else "模板字段不完整"
             raise ValueError("设备「"+d["name"]+"」· "+engine+"："+reason) from None
         mobile=platform=="ios" or engine=="shadowrocket"
@@ -222,6 +222,8 @@ def publish(c,actor,expected,force=False):
                 empty=node_health.project(cfg,removed)
                 excluded=len(leaves)-len(cfg.get("proxies",[]))
                 if leaves and not cfg.get("proxies"):raise ValueError("当前模板没有通过检测的节点")
+            from .intent import check_business_groups
+            check_business_groups(cfg,ws.get("intent",{}))
             for key in resources:
                 if not c.execute("SELECT 1 FROM blobs WHERE id=?",(key,)).fetchone():raise ValueError("依赖资源缺失")
             text=dump(cfg)

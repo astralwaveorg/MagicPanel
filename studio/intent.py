@@ -4,10 +4,9 @@ The intent is deliberately small: direct-only, default-proxy, or per-business sp
 compiled into ordinary groups and rules so every existing validator, carrier plan and client
 adapter keeps working. Nothing here claims a device has applied or reached the internet.
 """
-import copy
 import time
 
-from . import compiler as cc, model
+from . import compiler as cc
 from .rule_match import target_of
 
 MODES={"direct":"纯直连","proxy":"默认代理","split":"按业务分流"}
@@ -67,6 +66,22 @@ def proxy_exceptions(cfg):
     return sum(1 for line in cfg.get("rules") or [] if reaches(target_of(line)))
 
 
+def check_business_groups(cfg,intent):
+    """A delivered must-proxy group can refuse traffic, but must never offer DIRECT."""
+    if intent.get("mode")!="split":return
+    groups={g["name"]:g for g in cfg.get("proxy-groups",[])}
+    from functools import lru_cache
+    @lru_cache(None)
+    def allows_direct(name):
+        return name=="DIRECT" or any(allows_direct(n) for n in groups.get(name,{}).get("proxies",[]))
+    seen=set()
+    for item in intent.get("business",[]):
+        group=item["group"]
+        if group in seen:raise ValueError("多个业务共用策略组「"+group+"」，请分别命名")
+        seen.add(group)
+        if item["must"] and (group not in groups or allows_direct(group)):
+            raise ValueError("业务「"+item["name"]+"」要求代理；请使用不含 DIRECT 的独立策略组，或使用 REJECT")
+
 def readiness(entry,intent):
     """A delivery entry is ready only when a proxy exit exists and the user asked for one.
 
@@ -77,7 +92,9 @@ def readiness(entry,intent):
     if entry is None:return {"state":"missing","reason":"这条线路和格式还没有发布产物。","claimable":False}
     if entry.get("error"):return {"state":"blocked","reason":entry["error"],"claimable":False}
     if mode=="direct":
-        exceptions=int(entry.get("proxy_exceptions") or 0)
+        if entry.get("proxy_exceptions") is None:
+            return {"state":"blocked","claimable":False,"reason":"缺少这份产物的分流信息，无法确认是否为纯直连。"}
+        exceptions=int(entry["proxy_exceptions"])
         if exceptions:
             return {"state":"direct_with_exceptions","claimable":False,
                     "reason":"你选择了纯直连，但这份已发布配置里仍有 "+str(exceptions)+" 条规则明确指向代理；领取前请先处理这些例外，或改用按业务分流。"}
@@ -143,12 +160,26 @@ def _drop_rules(w,ids):
         w["rules"].pop(rid,None)
 
 
-def _insert(w,rid,line,tids,front=True):
-    w["rules"][rid]=line
-    for tid in tids:
-        order=w["templates"][tid]["order"]
-        if rid in order:order.remove(rid)
-        order.insert(0 if front else max(0,len(order)-1),rid)
+def _business_rules(items):
+    for field,kind,bucket in (("process","PROCESS-NAME","process_ids"),("domains","DOMAIN-SUFFIX","rule_ids")):
+        for item in items:
+            for condition in item[field]:
+                yield kind+","+condition+","+item["group"],bucket,item
+
+
+def _merge_business_order(order,desired,previous):
+    """Insert new conditions beside existing ones without moving hand-ordered rules."""
+    # Honor an explicit reorder of the business list when the existing managed slots
+    # still follow its previous order. Manual exceptions stay in their original slots.
+    common=set(desired)&set(previous)&set(order)
+    slots=[i for i,rid in enumerate(order) if rid in common]
+    if [order[i] for i in slots]==[rid for rid in previous if rid in common]:
+        for i,rid in zip(slots,(rid for rid in desired if rid in common)):order[i]=rid
+    for i,rid in enumerate(desired):
+        if rid in order:continue
+        if i:pos=order.index(desired[i-1])+1
+        else:pos=next((order.index(follow) for follow in desired[1:] if follow in order),0)
+        order.insert(pos,rid)
 
 
 def save(w,p):
@@ -156,6 +187,7 @@ def save(w,p):
     from .service import label,uid
     intent=ensure(w)
     previous_mode=intent["mode"]
+    already_asked=intent["asked"]
     previous_business={row["id"]:row for row in intent.get("business",[])}
     managed=list(intent.get("rule_ids",[]))+list(intent.get("process_ids",[]))
     mode=p.get("mode",intent["mode"])
@@ -164,6 +196,7 @@ def save(w,p):
     if not isinstance(business,list) or len(business)>12:raise ValueError("业务数量需在 0–12 之间")
     normalized=[]
     for row in business:
+        if not isinstance(row,dict):raise ValueError("业务格式无效")
         name=label(row.get("name"))
         domains=[str(d).strip().lower().rstrip(".") for d in (row.get("domains") or []) if isinstance(d,str) and d.strip()]
         if len(domains)>20:raise ValueError("每项业务的域名不超过 20 个")
@@ -172,23 +205,27 @@ def save(w,p):
                 raise ValueError("业务域名请填写域名本身，不含协议、路径或前导点")
         processes=[str(x).strip() for x in (row.get("process") or []) if isinstance(x,str) and x.strip()]
         if len(processes)>10:raise ValueError("每项业务的进程名不超过 10 个")
-        normalized.append({"id":row.get("id") or uid("biz-"),"name":name,"domains":domains,"process":processes,
+        normalized.append({"id":label(row.get("id") or uid("biz-")),"name":name,"domains":domains,"process":processes,
                            "must":bool(row.get("must")),"group":label(row.get("group") or name)})
     if mode!="split":normalized=[]
+    for key,kind in (("id","标识"),("name","名称"),("group","策略组")):
+        if len({item[key] for item in normalized})!=len(normalized):
+            raise ValueError("业务"+kind+"不能重复，每项业务需要独立的策略组")
+    reserved={"DIRECT","REJECT",GROUP_NAME}
+    for template in w["templates"].values():
+        last=template["order"][-1]
+        reserved.add(target_of(template.get("resolved_rules",{}).get(last,w["rules"][last])))
+    if any(item["group"] in reserved for item in normalized):
+        raise ValueError("业务策略组不能与默认出口或内置策略同名")
     # Reuse the identity of any managed rule whose line is unchanged, so carrier overrides,
     # rule references and ordering survive saving the same preference again.
-    desired=[]
-    for item in normalized:
-        for proc in item["process"]:
-            desired.append(("PROCESS-NAME,"+proc+","+item["group"],"process_ids",item))
-        for domain in item["domains"]:
-            desired.append(("DOMAIN-SUFFIX,"+domain+","+item["group"],"rule_ids",item))
+    desired=list(_business_rules(normalized))
     reusable={}
     for rid in managed:
         line=w["rules"].get(rid)
         if line is not None:reusable.setdefault(line,[]).append(rid)
     keep={};drop=set(managed)
-    for line,bucket,item in [(x[0],x[1],x[2]) for x in desired]:
+    for line,bucket,item in desired:
         tids=sorted(w["templates"]) if bucket=="rule_ids" else sorted(
             tid for tid,t in w["templates"].items() if t["platform"] in ("windows","macos","linux"))
         rid=next((candidate for candidate in reusable.get(line,[])
@@ -210,9 +247,9 @@ def save(w,p):
             g={"name":default,"type":"select","proxies":[]}
             t["base"].setdefault("proxy-groups",[]).append(g)
         real={x for x in g.get("proxies",[]) if x not in ("DIRECT","REJECT")}
-        if previous_mode==mode and real:
+        if g.get("proxies") and previous_mode==mode and (already_asked or real):
             wanted=list(g["proxies"])
-        g["type"]="select";g["proxies"]=wanted
+        g["proxies"]=wanted
         desktop=t["platform"] in ("windows","macos","linux")
         report.append({"template":tid,"name":t["name"],"mode":mode,"default":default,
                        "nodes":len(nodes),"desktop_process":desktop})
@@ -221,28 +258,30 @@ def save(w,p):
         # existing manual membership is kept unless the requirement itself changed.
         for item in normalized:
             earlier=previous_business.get(item["id"])
-            refresh=earlier is None or bool(earlier.get("must"))!=item["must"]
+            refresh=earlier is None or earlier.get("group")!=item["group"] or bool(earlier.get("must"))!=item["must"]
             for tid,t in sorted(w["templates"].items()):
                 cfg=cc.compile_template(w,t)[0]
                 nodes=[n["name"] for n in cfg.get("proxies",[])]
                 groups=t["base"].setdefault("proxy-groups",[])
                 g=next((g for g in groups if g["name"]==item["group"]),None)
                 if g is None:
-                    g={"name":item["group"],"type":"select","proxies":[]};groups.append(g)
-                real={x for x in g.get("proxies",[]) if x not in ("DIRECT","REJECT")}
-                g["type"]="select"
-                if refresh or not real:g["proxies"]=_members_for(nodes,item["must"])
+                    groups.append({"name":item["group"],"type":"select","proxies":_members_for(nodes,item["must"])})
+                elif refresh:g["proxies"]=_members_for(nodes,item["must"])
         # 3) Rules: process names are more specific than domains; both only use the user's input.
-        for line,bucket,item in reversed(desired):
-            tids=sorted(w["templates"]) if bucket=="rule_ids" else sorted(
-                tid for tid,t in w["templates"].items() if t["platform"] in ("windows","macos","linux"))
-            if bucket=="process_ids" and not tids:
+        by_template={tid:[] for tid in w["templates"]}
+        for line,bucket,item in desired:
+            tids=[tid for tid,t in w["templates"].items()
+                  if bucket=="rule_ids" or t["platform"] in ("windows","macos","linux")]
+            if not tids:
                 item["process_unsupported"]="没有可运行桌面进程的模板"
                 continue
-            rid=keep.get(line)
-            if rid is None:
-                rid=uid("r");_insert(w,rid,line,tids,front=True)
-            intent[bucket].append(rid)
+            if line not in keep:keep[line]=uid("r")
+            rid=keep[line];w["rules"][rid]=line
+            if rid not in intent[bucket]:intent[bucket].append(rid)
+            for tid in tids:
+                if rid not in by_template[tid]:by_template[tid].append(rid)
+        old_ids=list(dict.fromkeys(keep[line] for line,_,_ in _business_rules(previous_business.values()) if line in keep))
+        for tid,ids in by_template.items():_merge_business_order(w["templates"][tid]["order"],ids,old_ids)
     for tmp in w["templates"].values():cc.compile_template(w,tmp)
     return report
 

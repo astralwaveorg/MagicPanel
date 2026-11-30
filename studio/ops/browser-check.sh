@@ -13,7 +13,8 @@ cleanup(){
   if [ -n "$staging" ]; then rm -rf -- "$staging"; fi
 }
 trap cleanup EXIT
-for width in ${STUDIO_QA_WIDTHS:-320 390 768 1366}; do
+cases="${STUDIO_QA_WIDTHS:-320 390 768 1366} onboard-direct onboard-proxy onboard-split"
+for scenario in ${STUDIO_QA_CASES:-$cases}; do
   staging=$(mktemp -d)
   export STUDIO_DATA="$staging/data" STUDIO_WEB="$PWD/studio/client/dist"
   port=$("$py" -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')
@@ -21,10 +22,13 @@ for width in ${STUDIO_QA_WIDTHS:-320 390 768 1366}; do
   export STUDIO_QA_PASSWORD
   STUDIO_QA_PASSWORD=$("$py" -c 'import secrets;print(secrets.token_urlsafe(24))')
   "$py" -m studio.init --admin review <<<"$STUDIO_QA_PASSWORD"
-  "$py" -m uvicorn studio.api:app --host 127.0.0.1 --port "$port" --no-access-log >"$staging/app.log" 2>&1 &
+  "$py" -m uvicorn studio.tests.browser_fixture:app --host 127.0.0.1 --port "$port" --no-access-log >"$staging/app.log" 2>&1 &
   pid=$!
   curl -fsS --retry 12 --retry-connrefused --retry-delay 1 "$STUDIO_ORIGIN/healthz" >/dev/null
-  STUDIO_QA_WIDTH="$width" node studio/tests/browser-workspace.cjs
+  case "$scenario" in
+    onboard-*) STUDIO_QA_MODE="${scenario#onboard-}" node studio/tests/browser-onboard.cjs ;;
+    *) STUDIO_QA_WIDTH="$scenario" node studio/tests/browser-workspace.cjs ;;
+  esac
   kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; pid=
   rm -rf -- "$staging"; staging=
 done

@@ -30,8 +30,14 @@ def apple_output(c, cfg, engine, platform, extra=(), mapping=None):
     """Render an Apple profile with the same client-capability filter as every other target.
 
     A node this client cannot express is excluded instead of aborting the whole output, so a
-    rotated credential still reaches the device. Losing every node is still an error.
+    rotated credential still reaches the device. Readiness reports when no proxy remains.
     """
+    scoped,incompatible,empty=_apple_projection(cfg,engine,mapping)
+    result=apple.build(c,scoped,engine,extra,platform)
+    return {**result,"incompatible":incompatible,"empty":empty}
+
+
+def _apple_projection(cfg,engine,mapping):
     from . import native_scope
     from .node_health import project
     scoped = native_scope.apply(copy.deepcopy(cfg), mapping or {})
@@ -39,11 +45,20 @@ def apple_output(c, cfg, engine, platform, extra=(), mapping=None):
     unavailable = {row["name"] for row in native_scope.issues(scoped, engine)["unavailable"]}
     unavailable |= {x for x, y in (mapping or {}).items() if x in present and y not in present}
     empty = project(scoped, unavailable)
-    # An empty proxy list is a legitimate direct/fail-closed result: readiness reports
-    # no_proxy/direct_only so the claim page never presents it as a proxy exit.
-    result = apple.build(c, scoped, engine, extra, platform)
-    result.update(incompatible=len(unavailable), empty=empty)
-    return result
+    return scoped,len(unavailable),empty
+
+
+def published_entry(c,entry):
+    """Read routing facts from immutable content when an older manifest lacks them."""
+    if not entry or entry.get("error"):return entry
+    if entry.get("format")=="conf":
+        if entry.get("native_routing_version")!=1:
+            return {**entry,**apple.routing_facts(s.read_blob(c,entry["config"]).decode())}
+    elif "proxy_exceptions" not in entry:
+        from .intent import describe_egress,proxy_exceptions
+        cfg=cc.load(s.read_blob(c,entry["config"]))
+        return {**entry,"egress":describe_egress(cfg),"proxy_exceptions":proxy_exceptions(cfg)}
+    return entry
 
 
 def base_config(c, release, tid, net):
@@ -56,76 +71,58 @@ def base_config(c, release, tid, net):
     return cc.load(s.read_blob(c, entry["config"]))
 
 
-def retain_conf(c, previous, old_entry, new_cfg, engine, extra=(), base_tid="", net="default", removed=None):
-    """Reuse a previous native output only when doing so cannot revive stale state.
+def retain_conf(c, previous, old_entry, new_cfg, engine, extra=(), base_tid="", net="default",
+                removed=None, *, platform=None, mapping=None):
+    """Keep the old bytes only if the new ordered rules have the same routing behavior."""
+    if old_entry.get("format")!="conf" or old_entry.get("error") or not old_entry.get("config"):
+        return None
+    content_release=old_entry.get("retained_from",previous)
+    try:
+        old=s.read_blob(c,old_entry["config"]).decode()
+        for blob in old_entry.get("resources",[]):s.read_blob(c,blob)
+        prior_rules,_,proxies=apple.conf_parts(old)
+        retired={v for mark in (removed or {}).get(base_tid,[]) if content_release<=mark["through"] for v in mark["names"]}
+        if not prior_rules or retired.intersection(proxies):return None
 
-    The file must keep working (every blob readable), carry no revoked node, use the current
-    credential for every node it lists, keep the same fallback, and omit no new rule that would
-    send traffic somewhere other than that fallback. Anything else must block or fail instead.
-    """
-    if old_entry.get("format") != "conf" or old_entry.get("error") or not old_entry.get("config"):
-        return None
-    for blob in [old_entry["config"], *old_entry.get("resources", [])]:
-        try:
-            s.read_blob(c, blob)
-        except ValueError:
-            return None
-    text = s.read_blob(c, old_entry["config"]).decode()
-    rules, _, proxies = apple.conf_parts(text)
-    if not rules:
-        return None
-    content_release = old_entry.get("retained_from", previous)
-    retired = {v for mark in (removed or {}).get(base_tid, []) if content_release <= mark["through"] for v in mark["names"]}
-    if retired.intersection(proxies):
-        return None
-    from .node_health import key
-    old_base = base_config(c, previous, base_tid, net) if base_tid else None
-    old_nodes = {n["name"]: n for n in (old_base or {}).get("proxies", [])}
-    new_nodes = {n["name"]: n for n in new_cfg.get("proxies", [])}
-    for name in proxies:
-        if name not in old_nodes or name not in new_nodes:
-            return None
-        if key(old_nodes[name]) != key(new_nodes[name]):
-            return None
-    new_fallback = cc.rule_target(new_cfg["rules"][-1])
-    if cc.rule_target(rules[-1]) != new_fallback:
-        return None
-    rendered = set(rules)
-    groups = {g["name"]: g for g in new_cfg.get("proxy-groups", []) or []}
-    nodes = {n["name"] for n in new_cfg.get("proxies", []) or []}
+        cfg,_,_=_apple_projection(new_cfg,engine,mapping)
+        groups={g["name"]:g for g in cfg.get("proxy-groups",[])}
+        from functools import lru_cache
+        @lru_cache(None)
+        def destination(name):
+            # A selector with distinct exits is equivalent only to that very selector.
+            group=groups.get(name)
+            if group and group.get("type")=="select" and group.get("proxies") and not group.get("use") and not any(
+                    group.get(k) for k in ("include-all","include-all-proxies","include-all-providers")):
+                members={destination(n) for n in group["proxies"]}
+                if len(members)==1:return next(iter(members))
+            return name
 
-    def rank(name, path=frozenset()):
-        """3 = refuse, 2 = proxy, 1 = direct; a dropped rule may not loosen this."""
-        if name == "REJECT":
-            return 3
-        if name == "DIRECT" or not name:
-            return 1
-        if name in nodes:
-            return 2
-        group = groups.get(name)
-        if not group or name in path:
-            return 1
-        return max([rank(member, path | {name}) for member in group.get("proxies") or []] or [1])
-
-    fallback_rank = rank(new_fallback)
-    for line in list(extra) + list(new_cfg["rules"]):
-        if line.startswith(("MATCH,", "FINAL,")):
-            continue
-        dest = cc.rule_target(line)
-        if dest == new_fallback:
-            continue
-        try:
-            row = apple.rule(line, engine)
-        except (ValueError, KeyError, TypeError):
-            # The client cannot express this rule. Dropping it must not loosen the destination.
-            if rank(dest) > fallback_rank:
-                return None
-            continue
-        if row not in rendered:
-            if rank(dest) > fallback_rank:
-                return None
-    return {**old_entry, "retained_from": content_release,
-            "note": "沿用发布 #" + str(content_release) + " 的配置；新规则或参数无法等价表达"}
+        # Dropping an untranslatable condition is safe only if *every* possible later
+        # first match chooses the same destination. Native overrides precede these rules.
+        kept=[];suffix=set()
+        for line in reversed(cfg["rules"]):
+            if (platform=="ios" or engine=="shadowrocket") and line.startswith("PROCESS-NAME,"):continue
+            dest=destination(cc.rule_target(line))
+            try:apple.rule(line,engine)
+            except ValueError:
+                from .rule_match import MODIFIERS, fields
+                if fields(line)[-1].lower() in MODIFIERS or suffix!={dest}:return None
+            else:kept.append(line)
+            suffix.add(dest)
+        cfg["rules"]=kept[::-1]
+        proof=apple.build(c,cfg,engine,extra,platform)
+        if proof["config"]!=old_entry["config"]:
+            # A pinned ruleset may have changed. Its old snapshot is harmless only
+            # when the two files have identical settings and one uniform destination.
+            new=s.read_blob(c,proof["config"]).decode()
+            divider="\n[Rule]\n"
+            if divider not in old or old.partition(divider)[0]!=new.partition(divider)[0]:return None
+            targets={destination(cc.rule_target(line)) for line in prior_rules+apple.conf_parts(new)[0]}
+            if len(targets)!=1:return None
+    except (KeyError,TypeError,ValueError):
+        return None
+    return {**published_entry(c,old_entry),"retained_from":content_release,
+            "note":"沿用发布 #"+str(content_release)+" 的配置；已核对规则去向等价"}
 
 
 def prepare(c, rid, cat, removed=None, required=None):
@@ -138,7 +135,6 @@ def prepare(c, rid, cat, removed=None, required=None):
     if previous_release is not None:
         row = c.execute("SELECT body FROM client_catalogs WHERE release=?", (previous_release,)).fetchone()
         previous = json.loads(s.unseal(row[0])) if row else {}
-    retired_cache = {}
 
     def old_entry_for(pid, eng, net):
         prof = previous.get("deliveryProfiles", {}).get(pid, {})
@@ -148,11 +144,9 @@ def prepare(c, rid, cat, removed=None, required=None):
     def retain(pid, eng, net, base_tid, new_cfg, extra):
         if previous_release is None:
             return None
-        kept = retain_conf(c, previous_release, old_entry_for(pid, eng, net), new_cfg, eng, extra,
-                           base_tid, net, removed)
-        if kept:
-            retired_cache[(pid, eng, net)] = True
-        return kept
+        return retain_conf(c, previous_release, old_entry_for(pid, eng, net), new_cfg, eng, extra,
+                           base_tid, net, removed, platform=profiles[pid]["platform"],
+                           mapping=profiles[pid].get("node_adapters",{}).get(eng,{}))
 
     from .dialects import normalize
     from .corecheck import verify
@@ -173,8 +167,8 @@ def prepare(c, rid, cat, removed=None, required=None):
                     text = cc.dump(cfg)
                     if engine == "mihomo":
                         verify(c, cfg, text)
-                    cache[k] = {**entry, "engine": engine, "yaml_revision": 2, "config": s.put_blob(c, text.encode())}
-                targets[tid][net] = cache[k]
+                    cache[k] = s.put_blob(c, text.encode())
+                targets[tid][net] = {**entry, "engine":engine, "yaml_revision":2, "config":cache[k]}
     for pid, p in list(profiles.items()):
         if p["platform"] not in ("macos", "ios", "tvos"):
             continue
@@ -198,7 +192,8 @@ def prepare(c, rid, cat, removed=None, required=None):
             for net, ent in targets[tid].items():
                 extra = tuple(p.get("native_rules", {}).get(eng, []))
                 mapping = p.get("node_adapters", {}).get(eng, {})
-                k = (ent["config"], eng, extra, p["platform"], tuple(sorted(mapping.items())))
+                k = (ent["config"], eng, extra, pid, tuple(sorted(mapping.items())), tuple(ent.get("rule_ids",[])),
+                     ent.get("qualified"), ent.get("excluded"), ent.get("empty"))
                 if k not in cache:
                     try:
                         if eng == "mihomo":
@@ -211,7 +206,7 @@ def prepare(c, rid, cat, removed=None, required=None):
                             mobile = p["platform"] == "ios" or eng == "shadowrocket"
                             ids = [rid_ for rid_, line in zip(ent.get("rule_ids", []), cfg.get("rules", []))
                                    if not (mobile and line.startswith("PROCESS-NAME,"))]
-                            result.update(rule_ids=list(extra) + ids, egress=ent.get("egress"),
+                            result.update(rule_ids=list(extra) + ids,
                                           target=tid, network=net, optional=not needed)
                             if ent.get("qualified"):
                                 result.update(qualified=True, excluded=ent.get("excluded", 0) + result["incompatible"],
@@ -221,15 +216,17 @@ def prepare(c, rid, cat, removed=None, required=None):
                         kept = retain(pid, eng, net, tid, cc.load(s.read_blob(c, ent["config"])), extra) \
                             if isinstance(e, (ValueError, apple.UnrepresentableNode)) else None
                         if kept:
-                            cache[k] = {**kept, "optional": not needed}
+                            targets[aid][net] = {**kept, "target":tid, "network":net, "optional":not needed}
+                            continue
                         else:
                             reason = str(e) if isinstance(e, ValueError) else "模板字段不完整"
                             if needed:
                                 raise ValueError(f"{p['name']} / {eng} / {net}：{reason}") from None
-                            cache[k] = {"error": f"{p['name']} / {eng} / {net}：{reason}", "optional": True,
+                            targets[aid][net] = {"error": f"{p['name']} / {eng} / {net}：{reason}", "optional": True,
                                         "format": "conf", "config": "", "resources": [], "nodes": 0,
                                         "rule_ids": [], "target": tid, "network": net}
-                targets[aid][net] = cache[k]
+                            continue
+                targets[aid][net] = {**cache[k],"target":tid,"network":net}
     win = profiles.get("platform-windows")
     if win and "mihomo" in win["adapters"]:
         for platform, label in (("linux", "Linux"), ("openwrt", "OpenWrt")):
@@ -242,8 +239,8 @@ def prepare(c, rid, cat, removed=None, required=None):
             for net, ent in targets[win["adapters"]["mihomo"]].items():
                 k = (ent["config"], platform)
                 if k not in cache:
-                    cache[k] = portable(c, ent, "mihomo", router=platform == "openwrt")
-                targets[aid][net] = cache[k]
+                    cache[k] = portable(c, ent, "mihomo", router=platform == "openwrt")["config"]
+                targets[aid][net] = {**ent, "config":cache[k], "network":net}
     c.execute("INSERT OR REPLACE INTO client_catalogs VALUES(?,?)",
               (rid, s.seal(s.encode({"deliveryProfiles": profiles, "targets": targets}))))
 

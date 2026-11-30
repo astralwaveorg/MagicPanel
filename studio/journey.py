@@ -28,6 +28,12 @@ from uuid import uuid4
 
 CHECKS=[]
 
+def recent_window(hour):
+    """Use yesterday's UTC windows so acceptance snapshots remain in the retention period."""
+    from datetime import datetime, timedelta, timezone
+    return (datetime.now(timezone.utc)-timedelta(days=1)).replace(hour=hour,minute=0,second=0,microsecond=0).isoformat()
+
+
 def ok(condition,label,detail=""):
     if not condition:
         raise AssertionError(label+(" · "+detail if detail else ""))
@@ -289,11 +295,11 @@ def task_rules_and_evidence(session,release):
             {"id":tag+"-"+str(i),"metadata":{"host":"","destinationIP":"1.2.3.4","destinationPort":443,"network":"tcp"},
              "rule":rule,"rulePayload":payload,"chains":["默认出口","airport / Tokyo"],"start":start} for i in range(count)]})
     release_now=session.state()["live"]["id"]
-    r=session.post("/api/devices/"+laptop["id"]+"/feedback",{"content":snapshot("2026-11-29T08:00:00.000000+08:00",12),"client":"mihomo","version":"1.19.0","content_release":release_now})
+    r=session.post("/api/devices/"+laptop["id"]+"/feedback",{"content":snapshot(recent_window(8),12),"client":"mihomo","version":"1.19.0","content_release":release_now})
     ok(r.status_code==200 and r.json()["accepted"]==12,"a real Mihomo /connections snapshot is accepted",r.text[:160])
-    r=session.post("/api/devices/"+laptop["id"]+"/feedback",{"content":snapshot("2026-11-29T09:00:00.000000+08:00",12,tag="w2"),"client":"mihomo","version":"1.19.0","content_release":release_now})
+    r=session.post("/api/devices/"+laptop["id"]+"/feedback",{"content":snapshot(recent_window(9),12,tag="w2"),"client":"mihomo","version":"1.19.0","content_release":release_now})
     ok(r.status_code==200 and r.json()["accepted"]==12,"a second observation window is accepted",r.text[:160])
-    dup=session.post("/api/devices/"+laptop["id"]+"/feedback",{"content":snapshot("2026-11-29T09:00:00.000000+08:00",12),"client":"mihomo","version":"1.19.0","content_release":release_now})
+    dup=session.post("/api/devices/"+laptop["id"]+"/feedback",{"content":snapshot(recent_window(9),12),"client":"mihomo","version":"1.19.0","content_release":release_now})
     ok(dup.status_code==422,"a duplicate submission is refused")
     tuning=session.get("/api/tuning").json()
     ok(tuning["samples"]==24 and tuning["suggestions"],"D3 evidence produces a suggestion",json.dumps(tuning)[:240])
@@ -366,8 +372,8 @@ def task_review_regressions(session,token):
         def snapshot(count,start,tag):
             return json.dumps({"connections":[{"id":tag+"-"+str(i),"metadata":{"host":"","destinationIP":"1.2.3.4","destinationPort":443,"network":"tcp"},
                                                "rule":"DomainSuffix","rulePayload":"meet.example","chains":["会议"],"start":start} for i in range(count)]})
-        one=session.post("/api/devices/"+laptop["id"]+"/feedback",{"content":snapshot(12,"2026-11-29T06:00:00.000000+08:00","z"),"client":"mihomo","version":"1","content_release":live})
-        two=session.post("/api/devices/"+laptop["id"]+"/feedback",{"content":snapshot(13,"2026-11-29T07:00:00.000000+08:00","z"),"client":"mihomo","version":"1","content_release":live})
+        one=session.post("/api/devices/"+laptop["id"]+"/feedback",{"content":snapshot(12,recent_window(6),"z"),"client":"mihomo","version":"1","content_release":live})
+        two=session.post("/api/devices/"+laptop["id"]+"/feedback",{"content":snapshot(13,recent_window(7),"z"),"client":"mihomo","version":"1","content_release":live})
         if one.status_code==200 and two.status_code==200:
             ok([one.json()["accepted"],two.json()["accepted"]]==[12,1],"overlapping snapshots count each connection once",
                json.dumps([one.json(),two.json()])[:200])
