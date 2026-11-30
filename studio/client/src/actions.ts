@@ -9,7 +9,7 @@ export async function act(action:string,id:string,c:Ctx){
  const sel=(key:string,label:string,options:Option[],value?:string):Field=>({key,label,kind:'select',options,value})
  const order=(key:string,label:string,opts:Option[],value:string[]):Field=>({key,label,kind:'ordered',options:opts,value:value.join('\n')})
  const confirm=(title:string,desc:string,run:()=>any,action='确认')=>open({title,desc,fields:[],action,run})
- const groupOpts=choices(d.groups.map(g=>g.name)), policyTargets=s.templates.filter(t=>t.policy===p.policy).map(t=>t.id)
+ const groupOpts=choices((d?.groups||[]).map(g=>g.name)), policyTargets=s.templates.filter(t=>t.policy===p?.policy).map(t=>t.id)
  const nets=entries(s.networks).map(([k,v])=>[k,v.name] as Option)
  const ruleOpts=Object.entries(s.rules) as Option[]
  const query=new URLSearchParams({template:target,network})
@@ -82,8 +82,8 @@ export async function act(action:string,id:string,c:Ctx){
  if(action==='yaml'){const r=await api('templates/'+target+'/yaml?network='+network);open({title:'候选配置',desc:'预览包含节点凭据。正式订阅会引用本次发布的规则集。',fields:[f('yaml','YAML',r.yaml,'area')],action:'完成',run:()=>{}})}
  if(action==='device-new'||action==='device-edit'){
   const dev=id?s.devices.find(x=>x.id===id):undefined
-  open({title:dev?'设备设置':'添加设备',desc:'设备使用自己的令牌；撤销一台不影响其他设备。',fields:[f('name','设备别名',dev?.name||''),sel('profile','平台',entries(s.profiles).map(([k,v])=>[k,v.name] as Option),dev?.profile||profile)],action:'下一步',run:v=>{
-   const chosen=v.profile,platform=chosen.replace('platform-','')
+  open({title:dev?'设备设置':'添加设备',desc:'登记后可单独撤销这台设备的地址。OpenClash 使用自己的模板时，请返回设备管理选择「路由器节点订阅」。',fields:[f('name','设备别名',dev?.name||''),sel('profile','平台',entries(s.profiles).map(([k,v])=>[k,v.name] as Option),dev?.profile||profile)],action:'下一步',run:v=>{
+   const chosen=v.profile,platform=s.profiles[chosen].platform
    const appOpts=clients.filter(c=>c.os.includes(platform)).map(c=>[c.id,c.name+'（'+c.engine+'）'] as Option)
    const defaultApp=(dev?.app&&appOpts.some(o=>o[0]===dev.app)?dev.app:appOpts.find(o=>clients.find(c=>c.id===o[0])?.engine===dev?.engine)?.[0])||appOpts[0]?.[0]||''
    open({title:(v.name||'新设备')+' · 客户端',desc:'选择这台设备实际使用的应用；同一格式内换应用保留地址，换成另一种语法时会更换令牌并需要重新导入。',fields:[

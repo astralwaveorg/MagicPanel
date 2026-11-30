@@ -6,15 +6,18 @@
  import Icon from './Icon.svelte'
  import QrShare from './QrShare.svelte'
  import RouteArt from './RouteArt.svelte'
- let {notify,rotate,initial='',release,onTarget,engineHint=''}:{notify:(v:string)=>void,rotate:()=>void,initial?:string,release:number,onTarget:(t:Target)=>void,engineHint?:string}=$props()
+ let {notify,rotate,initial='',release,onTarget,engineHint='',routerPreset=false}:{notify:(v:string)=>void,rotate:()=>void,initial?:string,release:number,onTarget:(t:Target)=>void,engineHint?:string,routerPreset?:boolean}=$props()
  let profiles=$state<Record<string,Profile>>({}),networks=$state<Record<string,string>>({}),stats=$state<Record<string,Record<string,{error?:string,nodes?:number,excluded?:number,empty?:number,retained_from?:number,state?:string,reason?:string,claimable?:boolean,egress?:{group?:string,type?:string,first?:string,note?:string}}>>>({})
  let pid=$state(''),app=$state(''),network=$state('default'),name=$state(''),base=$state(''),error=$state(''),shown=$state(false),sorted=$state(false),nodes=$state(false),scv=$state('inherit'),tfo=$state('inherit'),loaded=$state(false),justCopied=$state(false)
  let more=$state(false),addressOpen=$state(false)
  const osOrder=['windows','macos','ios','android','tvos','linux','openwrt']
  let p=$derived(profiles[pid]),available=$derived(clients.filter(c=>p?.adapters[c.engine]&&c.os.includes(p.platform))),client=$derived(available.find(c=>c.id===app)),engine=$derived(client?.engine||''),native=$derived(isTextConfig(engine))
  let info=$derived(p&&stats[p.adapters[engine]]?.[network])
- let claimable=$derived(info?.claimable??false)
- function pick(id:string,wanted=''){pid=id;if(['linux','openwrt'].includes(profiles[id].platform))more=true;const pf=profiles[id],list=clients.filter(c=>c.os.includes(pf.platform)&&pf.adapters[c.engine]);const defaults:Record<string,string>={macos:'stash',ios:'stash',tvos:'stash',android:'flclash',windows:'verge',linux:'verge'};app=(list.find(c=>c.id===wanted)||list.find(c=>c.engine===engineHint)||list.find(c=>c.id===engineHint)||list.find(c=>c.id===defaults[pf.platform])||list[0])?.id||'';justCopied=false;shown=false}
+ const onlyNodes=$derived(!native&&nodes)
+ function usable(artifact:typeof info,list:boolean){return !!artifact&&!artifact.error&&(list?(artifact.nodes||0)>0:!!artifact.claimable)}
+ let claimable=$derived(usable(info,onlyNodes))
+ function clientMode(id:string){app=id;nodes=id==='openclash';justCopied=false;shown=false}
+ function pick(id:string,wanted=''){pid=id;if(profiles[id].platform==='linux')more=true;const pf=profiles[id],list=clients.filter(c=>c.os.includes(pf.platform)&&pf.adapters[c.engine]);const defaults:Record<string,string>={macos:'stash',ios:'stash',tvos:'stash',android:'flclash',windows:'verge',linux:'verge'};clientMode((list.find(c=>c.id===wanted)||list.find(c=>c.engine===engineHint)||list.find(c=>c.id===engineHint)||list.find(c=>c.id===defaults[pf.platform])||list[0])?.id||'')}
  let request=0
  async function load(){
   const serial=++request
@@ -25,9 +28,10 @@
    profiles=r.deliveryProfiles||r.profiles;networks=r.networks;base=r.base;stats=r.stats||{}
    if(!loaded||!profiles[pid]){
     let prefs:any={};try{prefs=JSON.parse(localStorage.getItem('studio.delivery')||'{}')||{}}catch{}
-    const start=initial||prefs.pid||'platform-'+detected()
-    pick(profiles[start]?start:Object.keys(profiles)[0],prefs.app)
-    network=networks[prefs.network]?prefs.network:'default'
+    if(routerPreset&&!profiles['platform-openwrt']?.adapters.mihomo)throw Error('当前发布还没有 OpenWrt 节点订阅，请先在系统维护检查发布结果。')
+    const start=routerPreset?'platform-openwrt':initial||prefs.pid||'platform-'+detected()
+    pick(profiles[start]?start:Object.keys(profiles)[0],routerPreset?'openclash':prefs.app)
+    network=!routerPreset&&networks[prefs.network]?prefs.network:'default'
    }else{
     if(!clients.some(c=>c.id===app&&c.os.includes(profiles[pid].platform)&&profiles[pid].adapters[c.engine]))pick(pid)
     if(!networks[network])network='default'
@@ -37,10 +41,10 @@
  }
  $effect(()=>{if(release)untrack(()=>void load())})
  $effect(()=>{if(loaded){try{localStorage.setItem('studio.delivery',JSON.stringify({pid,app,network}))}catch{}}})
- let options=$derived({base,platform:p?.platform,template:pid,network,name,nodes:!native&&nodes,sorted:!native&&sorted,scv:native?'inherit':scv,tfo:engine==='mihomo'?tfo:'inherit'})
+ let options=$derived({base,platform:p?.platform,template:pid,network,name,nodes:onlyNodes,sorted:!native&&sorted,scv:native?'inherit':scv,tfo:engine==='mihomo'?tfo:'inherit'})
  function addressFor(c:Client){
   const artifact=p&&stats[p.adapters[c.engine]]?.[network]
-  return artifact?.claimable&&!artifact.error?subscriptionAddress(c.engine,options):''
+  return usable(artifact,onlyNodes)?subscriptionAddress(c.engine,options):''
  }
  let url=$derived(client?addressFor(client):'')
  let valid=$derived(!name.trim()||(/^[\p{L}\p{N}_ .()（）-]{1,80}$/u.test(name.trim())&&!['.','..'].includes(name.trim())))
@@ -57,23 +61,25 @@
 </script>
 <div class="title"><div><h1>订阅地址</h1><p>选择平台、客户端和线路，复制订阅地址或直接导入。需要单独撤销某台设备的地址时，到「设备管理」登记。</p></div><span class="version"><i></i> 生效版本 #{release}</span></div>
 {#if error}<div class="error" role="alert">{error} <button onclick={load}>重试</button></div>{:else if !loaded}<div class="panel placeholder">正在读取订阅…</div>{:else}
-{#if info?.state==='direct'}<p class="intro">你的偏好是纯直连：这份配置只包含直连和明确的拒绝规则，可以立即领取。</p>{/if}
+{#if !onlyNodes&&info?.state==='direct'}<p class="intro">你的偏好是纯直连：这份配置只包含直连和明确的拒绝规则，可以立即领取。</p>{/if}
 <div class="delivery-grid"><section class="setup-card">
  <div class="card-heading"><span class="tile"><Icon name="devices"/></span><h2>领取配置</h2></div>
- <fieldset class="platform-picker"><legend>设备平台</legend><div>{#each Object.keys(profiles).filter(k=>k==='platform-'+profiles[k].platform&&(more||!['linux','openwrt'].includes(profiles[k].platform))).sort((a,b)=>osOrder.indexOf(profiles[a].platform)-osOrder.indexOf(profiles[b].platform)) as id}<button aria-pressed={pid===id} class:chosen={pid===id} onclick={()=>pick(id)}><Icon name={profiles[id].platform} size={18}/>{profiles[id].name}</button>{/each}<button aria-expanded={more} onclick={()=>more=!more}>{more?'收起':'其他平台'}</button></div></fieldset>
+ <fieldset class="platform-picker"><legend>设备平台</legend><div>{#each Object.keys(profiles).filter(k=>k==='platform-'+profiles[k].platform&&(more||profiles[k].platform!=='linux')).sort((a,b)=>osOrder.indexOf(profiles[a].platform)-osOrder.indexOf(profiles[b].platform)) as id}<button aria-pressed={pid===id} class:chosen={pid===id} onclick={()=>pick(id)}><Icon name={profiles[id].platform} size={18}/>{profiles[id].name}</button>{/each}<button aria-expanded={more} onclick={()=>more=!more}>{more?'收起':'其他平台'}</button></div></fieldset>
  {#if entries(profiles).some(([id,pf])=>id!=='platform-'+pf.platform)}<label>平台模板<select aria-label="平台模板" value={pid} onchange={e=>pick(e.currentTarget.value)}>{#each entries(profiles) as [id,pf]}<option value={id}>{pf.name}</option>{/each}</select></label>{/if}
- <div class="choice-row"><label>客户端<select aria-label="客户端" bind:value={app} onchange={()=>{shown=false;justCopied=false}}>{#each available as c}<option value={c.id}>{c.name}</option>{/each}</select></label><label>线路方案<select aria-label="线路方案" bind:value={network}>{#each entries(networks) as [id,n]}<option value={id}>{n}</option>{/each}</select></label></div>
- {#if info?.state&&info.state!=='ready'&&info.state!=='direct'}<p class="error" role="status">{info.claimable?'':'暂不可领取：'}{info.reason}</p>{:else if info?.state==='ready'}<p role="status">配置已就绪：默认出口 {info.egress?.group||'默认出口'} → {info.egress?.first||'节点'}{info.egress?.note?'（'+info.egress.note+'）':''}。这只是服务端的预期，未经设备回执不确认已应用。</p>{/if}
+ <div class="choice-row"><label>客户端<select aria-label="客户端" value={app} onchange={e=>clientMode(e.currentTarget.value)}>{#each available as c}<option value={c.id}>{c.name}</option>{/each}</select></label><label>线路方案<select aria-label="线路方案" bind:value={network}>{#each entries(networks) as [id,n]}<option value={id}>{n}</option>{/each}</select></label></div>
+ {#if !native}<label>订阅内容<select aria-label="订阅内容" bind:value={nodes} onchange={()=>{shown=false;justCopied=false}}><option value={false}>完整配置（节点、策略组和规则）</option><option value={true}>仅节点（自有模板）</option></select></label>{/if}
+ {#if onlyNodes}<p role="status">{claimable?'可订阅 '+info?.nodes+' 个已发布节点。':'这条线路暂无可订阅的已发布节点。'}仅提供 proxies，不包含分流规则、策略组或 DNS。{p.platform==='openwrt'?'把地址作为本地模板的节点来源；无需替换路由器配置。':''}</p>
+ {:else if info?.state&&info.state!=='ready'&&info.state!=='direct'}<p class="error" role="status">{info.claimable?'':'暂不可领取：'}{info.reason}</p>{:else if info?.state==='ready'}<p role="status">配置已就绪：默认出口 {info.egress?.group||'默认出口'} → {info.egress?.first||'节点'}{info.egress?.note?'（'+info.egress.note+'）':''}。这只是服务端的预期，未经设备回执不确认已应用。</p>{/if}
  {#if info?.retained_from}<p role="status">此客户端沿用发布 #{info.retained_from} 的配置。新节点有无法等价转换的参数。</p>{/if}
- {#if info?.excluded||info?.empty}<p class="error" role="status">本次未分发 {info.excluded||0} 个节点。{info.empty?info.empty+' 个组暂无候选，已设为拒绝连接。':''}</p>{/if}
+ {#if info?.excluded||(!onlyNodes&&info?.empty)}<p class="error" role="status">本次未分发 {info.excluded||0} 个节点。{!onlyNodes&&info.empty?info.empty+' 个组暂无候选，已设为拒绝连接。':''}</p>{/if}
  {#if info?.error}<p class="error">这份配置无法导入：{info.error}</p>{/if}
- <div class="delivery-actions"><button class="solid" disabled={!valid||!url||!claimable} onclick={copy} title={claimable?'':'没有可用代理出口，不能作为代理导入'}><Icon name={justCopied?'check':'copy'} size={17}/>{justCopied?'已复制':'复制订阅地址'}</button>{#if link&&claimable}<a class="button secondary" href={link} rel="noreferrer"><Icon name="launch" size={16}/>导入到 {client?.name}</a>{/if}<QrShare url={claimable&&valid?url:''}/></div>
- <div class="actions"><button onclick={openRules} disabled={!p}>查看这份配置的生效规则</button>{#if info?.state==='no_proxy'||info?.state==='direct_only'}<button onclick={()=>location.hash='#devices'}>去接入节点或选择直连</button>{/if}</div>
- {#if client}<div class="helper"><Icon name="info" size={16}/><span>{p.platform==='tvos'?'在电视端添加远程配置时，粘贴此地址。':client.help}</span></div>{/if}
+ <div class="delivery-actions"><button class="solid" disabled={!valid||!url||!claimable} onclick={copy} title={claimable?'':onlyNodes?'没有已发布的节点':'没有可用代理出口，不能作为代理导入'}><Icon name={justCopied?'check':'copy'} size={17}/>{justCopied?'已复制':'复制订阅地址'}</button>{#if link&&claimable}<a class="button secondary" href={link} rel="noreferrer"><Icon name="launch" size={16}/>导入到 {client?.name}</a>{/if}<QrShare url={claimable&&valid?url:''}/></div>
+ {#if !onlyNodes}<div class="actions"><button onclick={openRules} disabled={!p}>查看这份配置的生效规则</button>{#if info?.state==='no_proxy'||info?.state==='direct_only'}<button onclick={()=>location.hash='#devices'}>去接入节点或选择直连</button>{/if}</div>{/if}
+ {#if onlyNodes}<p class="intro">这是共享订阅地址，不能只撤销一台路由器。请只交给可信的设备或转换服务。</p>{:else if client}<div class="helper"><Icon name="info" size={16}/><span>{p.platform==='tvos'?'在电视端添加远程配置时，粘贴此地址。':client.help}</span></div>{/if}
 </section>
-<aside class="delivery-preview"><div class="preview-top"><span class="eyeline">配置预览</span><span class="filetype">{native?'CONF':'YAML'}</span></div><RouteArt/><div class="preview-name">{client?.name}</div><p>{p.name} <span> / </span> {networks[network]}</p>{#if info?.nodes!==undefined}<small>包含 {info.nodes} 个节点。{info.excluded?'已排除 '+info.excluded+' 个未通过连接检测或客户端适配的节点。':''}{info.empty?'有 '+info.empty+' 个组没有可用节点，已设为拒绝连接。':''}</small>{/if}{#if info?.egress?.first}<small>默认出口：{info.egress.group} · {info.egress.first}</small>{/if}{#if client}<a href={client.site} target="_blank" rel="noreferrer">客户端官网 <Icon name="launch" size={13}/></a>{/if}</aside></div>
+<aside class="delivery-preview"><div class="preview-top"><span class="eyeline">{onlyNodes?'节点清单预览':'配置预览'}</span><span class="filetype">{native?'CONF':'YAML'}</span></div><RouteArt/><div class="preview-name">{client?.name}</div><p>{p.name} <span> / </span> {networks[network]}</p>{#if info?.nodes!==undefined}<small>包含 {info.nodes} 个节点。{info.excluded?'已排除 '+info.excluded+' 个未通过连接检测或客户端适配的节点。':''}{!onlyNodes&&info.empty?'有 '+info.empty+' 个组没有可用节点，已设为拒绝连接。':''}</small>{/if}{#if !onlyNodes&&info?.egress?.first}<small>默认出口：{info.egress.group} · {info.egress.first}</small>{/if}{#if client}<a href={client.site} target="_blank" rel="noreferrer">客户端官网 <Icon name="launch" size={13}/></a>{/if}</aside></div>
 <div class="delivery-extra"><details><summary><Icon name="sliders" size={17}/>订阅选项</summary><label>配置名称<input placeholder="留空则使用平台名称" maxlength="80" bind:value={name}></label>{#if !valid}<p class="error">名称含有不支持的字符。</p>{/if}
-{#if !native}<div class="choice-row"><label>配置内容<select aria-label="配置内容" bind:value={nodes}><option value={false}>完整配置</option><option value={true}>仅节点列表</option></select></label><label>节点顺序<select aria-label="节点顺序" bind:value={sorted}><option value={false}>保留原顺序</option><option value={true}>按名称排序</option></select></label><label>TLS 证书验证<select aria-label="TLS 证书验证" bind:value={scv}><option value="inherit">沿用节点设置</option><option value="false">验证证书</option><option value="true">跳过验证（降低安全性）</option></select></label>{#if engine==='mihomo'}<label>TCP Fast Open<select aria-label="TCP Fast Open" bind:value={tfo}><option value="inherit">沿用节点设置</option><option value="true">开启</option><option value="false">关闭</option></select></label>{/if}</div>{/if}</details>
+{#if !native}<div class="choice-row"><label>节点顺序<select aria-label="节点顺序" bind:value={sorted}><option value={false}>保留原顺序</option><option value={true}>按名称排序</option></select></label><label>TLS 证书验证<select aria-label="TLS 证书验证" bind:value={scv}><option value="inherit">沿用节点设置</option><option value="false">验证证书</option><option value="true">跳过验证（降低安全性）</option></select></label>{#if engine==='mihomo'}<label>TCP Fast Open<select aria-label="TCP Fast Open" bind:value={tfo}><option value="inherit">沿用节点设置</option><option value="true">开启</option><option value="false">关闭</option></select></label>{/if}</div>{/if}</details>
 {#if alternatives.length}<details><summary><Icon name="launch" size={17}/>用其他应用打开</summary><p>同一份配置会按所选客户端转换格式；如果格式不支持，会显示原因而不是给你一个失败的按钮。</p><div class="actions" role="group" aria-label="按平台导入客户端">{#each alternatives as s (s.client.id)}<a class="button" href={s.href} onclick={()=>chooseImport(s.client)} rel="noreferrer"><Icon name="launch" size={14}/>导入到 {s.client.name}</a>{/each}</div></details>{/if}
 <details bind:open={addressOpen}><summary><Icon name="key" size={17}/>地址与密钥</summary><p>持有地址的人可以获取已发布的配置与节点凭据。轮换密钥会让所有统一地址失效。</p><div class="actions"><button onclick={()=>shown=!shown}>{shown?'隐藏地址':'显示地址'}</button><button onclick={rotate}>更换订阅密钥</button></div>
 {#if shown}<label>订阅地址<textarea rows="3" readonly value={url}></textarea></label>{/if}</details></div>{/if}

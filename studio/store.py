@@ -88,6 +88,8 @@ def init():
             # All existing Studio accounts had full permissions before this migration.
             c.execute("INSERT OR IGNORE INTO account_roles SELECT name,'admin' FROM users")
             c.execute("INSERT INTO schema_steps VALUES(1)")
+        from . import journal
+        journal.initialize(c)
     with sqlite3.connect(DB) as c:
         c.execute("PRAGMA journal_mode=WAL")
     DB.chmod(0o600)

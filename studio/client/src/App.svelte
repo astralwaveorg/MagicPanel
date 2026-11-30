@@ -21,7 +21,7 @@
  let s=$state<State|null>(null), d=$state<Detail|null>(null),page=$state<PageName>('devices'),asset=$state(ruleTabs[0]),pid=$state(''),tid=$state(''),query=$state(''),msg=$state(''),err=$state(''),busy=$state(false),ready=$state(false),form=$state<Form|null>(null),replayOpen=$state(false)
  let target=$state<Target>(loadTarget()),selGroup=$state(''),serial=0;let timer:ReturnType<typeof setTimeout>
  const pages:[PageName,string][]=[['devices','设备管理'],['subscription','订阅地址'],['policy','分流策略'],['nodes','节点管理'],['rules','规则管理'],['templates','平台模板'],['converter','订阅转换'],['maintain','系统维护']]
- let expandedNav=$state(false)
+ let routerPreset=$state(false),expandedNav=$state(false)
  const visiblePages=$derived(pages.filter(([k])=>s?.role==='admin'||!['devices','subscription','converter'].includes(k)))
  const primaryTabs=$derived(visiblePages.slice(0,3).map(([k])=>k))
  let theme=$state(document.documentElement.dataset.theme||'dark')
@@ -35,6 +35,7 @@
  const notify=(v:string)=>{msg=v;clearTimeout(timer);timer=setTimeout(()=>msg='',4800)}
  function adapter(){const p=s?.profiles[target.profile];if(!p)return '';return p.adapters[target.engine]||p.adapters.stash||p.adapters.mihomo||Object.values(p.adapters)[0]||''}
  function navigate(next:PageName,partial:Partial<Target>={}){
+  routerPreset=false
   const from=page
   const merged:Target={...target,...partial}
   if((partial.profile||partial.engine||partial.network)&&!('device' in partial))merged.device=undefined
@@ -53,7 +54,7 @@
   if(location.hash!==hashFor(next,merged))history.pushState(null,'',hashFor(next,merged))
   window.scrollTo(0,0);void detail()
  }
- function readhash(){expandedNav=false;const {page:name,params}=parseHash(location.hash);target=targetFrom(params,target);saveTarget(target);page=name;void detail()}
+ function readhash(){expandedNav=false;const {page:name,params}=parseHash(location.hash);routerPreset=name==='subscription'&&params.get('use')==='router-nodes';target=targetFrom(params,target);saveTarget(target);page=name;void detail()}
  async function reload(){
   const x=await api<State>('state');s=x
   if(!x.profiles[target.profile]&&!(x.publishedProfiles||[]).includes(target.profile)){const first=orderProfiles(x)[0];if(first)target={...target,profile:first[0],engine:first[1].adapters.stash?'stash':Object.keys(first[1].adapters)[0]}}
@@ -79,7 +80,7 @@
   if(action==='candidate')return ['editor','publisher'].includes(s.role)
   if(action==='publish'||action==='rollback')return s.role==='publisher'
   return s.role==='editor'&&!['sub-rotate','auto','yaml','ai'].includes(action)}
- const noDetail=['publish','auto','candidate','yaml','preview','sub-rotate','device-new','device-edit','device-preference','device-feedback','source','source-refresh','source-detach','source-remove','add-node']
+ const noDetail=['publish','rollback','auto','candidate','yaml','preview','sub-rotate','device-new','device-edit','device-preference','device-feedback','source','source-refresh','source-detach','source-remove','add-node']
  async function go(action:string,id=''){if(!s||busy)return;if(!d&&!noDetail.includes(action))return;if(!allowed(action)){err='当前角色无权执行此操作';return}err='';busy=true;try{await act(action,id,{s,d:d as Detail,profile:target.profile,target:tid,network:target.network,engine:target.engine,open:f=>form=f,refresh:reload,notify})}catch(e){err=(e as Error).message}finally{busy=false}}
  async function signin(e:SubmitEvent){e.preventDefault();err='';busy=true;try{await api('login',Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement)));await reload()}catch(x){err=(x as Error).message}finally{busy=false}}
  onMount(()=>{readhash();window.addEventListener('hashchange',readhash);window.addEventListener('popstate',readhash);reload().catch(e=>{if(e.message!=='请登录')err=e.message}).finally(()=>ready=true);return()=>{window.removeEventListener('hashchange',readhash);window.removeEventListener('popstate',readhash)}})
@@ -133,7 +134,7 @@
  <div class="layout"><aside class="sidebar"><nav aria-label="主导航" class:expanded={expandedNav}>{#each visiblePages as [key,name]}<button class:nav-extra={!primaryTabs.includes(key)} class:active={page===key||(key==='templates'&&page==='platform')} aria-current={(page==='platform'?'templates':page)===key?'page':undefined} onclick={()=>navigate(key)}><Icon name={key}/><span>{name}</span></button>{/each}<button class="nav-more" class:active={expandedNav||!primaryTabs.includes(page)} aria-expanded={expandedNav} onclick={()=>expandedNav=!expandedNav}><Icon name="sliders"/><span>{expandedNav?'收起菜单':'更多功能'}</span></button></nav><div class="sidehelp"><span class="dot"></span> 生效版本 #{s.live.id}</div></aside>
  <main class="workspace" id="main">{#if page==='platform'}<button class="back-link" onclick={()=>navigate('templates')}>‹ 平台模板</button>{/if}
  {#if err}<div class="error" role="alert">{err} <button onclick={()=>{err='';reload().catch(e=>err=e.message)}}>重新加载</button></div>{/if}
- {#key page+target.profile+target.engine+target.network+target.device}<div class="page-body">
+ {#key page+target.profile+target.engine+target.network+target.device+routerPreset}<div class="page-body">
  {#if page==='devices'}
  <Devices workspace={s} {go} {notify} refresh={reload} navigate={(p,t)=>navigate(p as PageName,t)} openTarget={t=>navigate('rules',t)}/>
  {:else if page==='policy'}
@@ -141,7 +142,7 @@
  {:else if page==='maintain'}
  <Maintain workspace={s} {go} {notify} refresh={reload} {busy}/>
  {:else if page==='subscription'}
- <Subscription initial={target.profile} release={s.live.id} {notify} rotate={()=>go('sub-rotate')} onTarget={t=>navigate('rules',t)} engineHint={target.engine}/>
+ <Subscription {routerPreset} initial={target.profile} release={s.live.id} {notify} rotate={()=>go('sub-rotate')} onTarget={t=>navigate('rules',t)} engineHint={target.engine}/>
  {:else if page==='converter'}
  <Converter {notify}/>
  {:else if page==='templates'}

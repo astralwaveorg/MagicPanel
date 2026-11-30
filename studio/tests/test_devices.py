@@ -295,11 +295,15 @@ def test_version_locked_resources_stay_readable_after_a_new_release(db):
     old_url=entry["rule-providers"]["corp"]["url"]
     assert h.get(old_url).content==b"payload:\n  - one.example\n"
     with s.tx(True) as c:
-        rev=service.edit(c,"owner",rev,"resource_bind",{"template":tid,"name":"corp","behavior":"domain","format":"yaml","content":"payload:\n  - two.example\n"})
+        rev=service.edit(c,"owner",rev,"resource_edit",{"name":"corp","content":"payload:\n  - two.example\n"})
         second=cc.publish(c,"owner",rev)
         assert second>first
     assert h.get(old_url).content==b"payload:\n  - one.example\n"
-    assert b"two.example" in h.get("/sub/"+token).content or b"two.example" not in h.get("/sub/"+token).content
+    h.post("/api/logs/releases/clear",json={"through":second,"expected":second}).raise_for_status()
+    assert [r["id"] for r in h.get("/api/logs/releases").json()["items"]]==[second]
+    new_url=cc.load(h.get("/sub/"+token).content)["rule-providers"]["corp"]["url"]
+    assert h.get(new_url).content==b"payload:\n  - two.example\n"
+    assert h.get(old_url).content==b"payload:\n  - one.example\n"
 
 
 def test_schema_initialization_is_idempotent(db):

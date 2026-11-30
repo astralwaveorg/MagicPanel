@@ -468,6 +468,16 @@ def released_rules(profile:str,engine:str,network:str="default",asset:str="",off
     from .rule_view import inspect
     with s.tx() as c:return inspect(c,profile,engine,network,asset,offset,device)
 
+@app.get("/api/logs/{kind}")
+def log_page(kind:str,page:int=1,through:int|None=None,user=Depends(actor)):
+    from . import journal
+    with s.tx() as c:return journal.page(c,kind,page,through)
+
+@app.post("/api/logs/{kind}/clear")
+def clear_log(kind:str,body:dict,user=Depends(actor)):
+    from . import journal
+    with s.tx(True) as c:return journal.clear(c,kind,body.get("through"),user,body.get("expected"))
+
 @app.get("/api/status")
 def runtime_status(user=Depends(actor)):
     from .operations import status

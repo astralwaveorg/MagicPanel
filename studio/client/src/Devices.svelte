@@ -98,6 +98,7 @@
  {/if}
 </section>
 {/if}
+<p class="intro"><a href="#subscription?use=router-nodes">路由器节点订阅</a> · 适合使用自有模板的 OpenClash，无需登记设备。</p>
 {#if workspace.devices.length}
 <div class="sectionhead"><h2>我的设备</h2><div class="actions"><button onclick={()=>go('device-new')}>添加设备</button></div></div>
 <div class="list">{#each workspace.devices as d}

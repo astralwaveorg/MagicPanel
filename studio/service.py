@@ -28,6 +28,7 @@ def label(value):
     return value.strip()
 
 def summary(c):
+    from .journal import RELEASE_ROWS
     rev,w=s.workspace(c)
     live=c.execute("SELECT r.id,r.revision FROM releases r JOIN live l ON r.id=l.release").fetchone()
     from .ordering import displayed
@@ -63,7 +64,7 @@ def summary(c):
         devices=devices,
         rule_state=w.get("rule_state",{}),rules=w["rules"],resources=[{"name":k,"format":r["format"],"behavior":r["behavior"],"kind":r.get("kind","inline"),"repo_sha":r.get("repo_sha"),"managed":bool(r.get("managed")),"remote":bool(r.get("url")),"maintenance":r.get("maintenance") or ("studio" if r.get("managed") else "manual"),"checked":checks[("resource",k)]["at"] if ("resource",k) in checks else None,"issue":checks[("resource",k)]["error"] if ("resource",k) in checks else ""} for k in displayed(c,"resources",w["resources"]) for r in [w["resources"][k]]],
         sources=[{"id":k,"pending":k in pending,**{x:v.get(x) for x in ("name","managed","snapshot_count","interval","template","group","scope")},"maintenance":v.get("maintenance") or ("studio" if v.get("managed") else "manual"),"checked":checks[("source",k)]["at"] if ("source",k) in checks else None,"issue":checks[("source",k)]["error"] if ("source",k) in checks else ""} for k in displayed(c,"sources",w["sources"]) for v in [w["sources"][k]]],
-        releases=[dict(r) for r in c.execute("SELECT id,revision,at,actor,EXISTS(SELECT 1 FROM catalogs WHERE catalogs.release=releases.id) AS unified FROM releases ORDER BY id DESC LIMIT 30")],
+        releases=[dict(r) for r in c.execute(RELEASE_ROWS+" ORDER BY r.id DESC")],
         auto=dict(c.execute("SELECT enabled,error FROM automation").fetchone()),
         publishedProfiles=published_profiles,liveIntent=published_intent)
 

@@ -174,6 +174,20 @@ try{
  await nav('订阅地址');await p.getByRole('button',{name:'复制订阅地址'}).waitFor()
  await fits('quick claim direct')
  assert(await p.getByText('纯直连').first().isVisible());await shot('quick-claim')
+ // An OpenClash provider must contain only the published nodes, even under a direct policy.
+ await nav('设备管理');await p.getByRole('link',{name:'路由器节点订阅'}).click()
+ await p.getByRole('status').filter({hasText:'仅提供 proxies'}).waitFor()
+ assert.equal(await p.getByLabel('客户端',{exact:true}).inputValue(),'openclash')
+ assert.equal(await p.getByRole('button',{name:'查看这份配置的生效规则'}).count(),0)
+ await p.getByRole('button',{name:'复制订阅地址'}).click()
+ const providerAddress=await p.evaluate(()=>navigator.clipboard.readText())
+ const providerUrl=new URL(providerAddress)
+ assert.equal(providerUrl.searchParams.get('list'),'true');assert.equal(providerUrl.searchParams.get('platform'),'openwrt')
+ const provider=await p.request.get(providerAddress);assert.equal(provider.status(),200)
+ const parse=require('js-yaml').load,body=parse(await provider.text());assert.deepEqual(Object.keys(body),['proxies'])
+ providerUrl.searchParams.delete('list')
+ const full=await p.request.get(providerUrl.toString());assert.equal(full.status(),200)
+ const cfg=parse(await full.text());assert.deepEqual(body.proxies,cfg.proxies);assert(body.proxies.length>0&&cfg.rules.length>0)
  // A derived platform can be inspected but not edited, including after a reload.
  for(const os of ['Linux','OpenWrt']){
   await nav('订阅地址')
@@ -182,6 +196,7 @@ try{
   const platformButton=p.getByRole('button',{name:os,exact:true})
   if(await platformButton.count()===0)await p.getByRole('button',{name:'其他平台'}).click()
   await platformButton.click()
+  if(os==='OpenWrt')await p.getByLabel('订阅内容').selectOption({label:'完整配置（节点、策略组和规则）'})
   await p.getByRole('button',{name:'查看这份配置的生效规则'}).click()
   await p.waitForFunction(name=>location.hash.includes('profile=platform-'+name),os.toLowerCase())
   await p.getByText('Linux / OpenWrt 的产物由 Windows Mihomo 派生').waitFor()
@@ -248,8 +263,17 @@ try{
  await p.getByRole('button',{name:'订阅来源',exact:true}).click();await fits('sources')
  assert(await p.locator('.list article').filter({hasText:'界面验收'}).count()>=1)
  await nav('分流策略');await fits('policy')
- await nav('系统维护');await p.getByRole('heading',{name:'最近操作'}).waitFor();await fits('operations')
+ await nav('系统维护');await p.getByRole('heading',{name:'操作记录'}).waitFor();await fits('operations')
  if(width===1366){
+  const events=p.getByRole('region',{name:'操作记录',exact:true}),releases=p.getByRole('region',{name:'发布记录',exact:true})
+  await events.getByRole('button',{name:'下一页'}).click();await events.getByText(/第 2 \/ /).waitFor()
+  await events.getByRole('button',{name:'清空历史'}).click();await events.getByRole('button',{name:'取消'}).click()
+  await events.getByRole('button',{name:'上一页'}).click()
+  await releases.getByRole('button',{name:'清空历史'}).click();await releases.getByRole('button',{name:'确认清空'}).click()
+  await releases.getByText(/共 1 条/).waitFor();await releases.getByText('生效中').waitFor()
+  await events.getByRole('button',{name:'刷新记录'}).click()
+  await events.getByRole('button',{name:'清空历史'}).click();await events.getByRole('button',{name:'确认清空'}).click()
+  await events.getByText('暂无操作记录。').waitFor()
   // Imported and migrated templates have opaque IDs and user-defined group names.
   const read=async path=>(await p.request.get(origin+'/api/'+path)).json()
   const change=async(op,data)=>{

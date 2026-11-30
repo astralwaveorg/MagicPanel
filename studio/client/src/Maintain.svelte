@@ -1,9 +1,11 @@
 <script lang="ts">
+ import LogList from "./LogList.svelte"
  import {api,type State} from './net'
  import Operations from './Operations.svelte'
  import Icon from './Icon.svelte'
  let {workspace,go,notify,refresh,busy}:{workspace:State,go:(a:string,id?:string)=>Promise<void>,notify:(v:string)=>void,refresh:()=>Promise<void>,busy:boolean}=$props()
- let error=$state('')
+ let error=$state(''),logUpdate=$state(0)
+ async function clearedReleases(){logUpdate++;await refresh()}
  const labels:Record<string,string>={studio:'Studio 托管',manual:'手动刷新',external:'外部维护'}
  function when(at:number|null|undefined){return at?new Date(at*1000).toLocaleString():'尚未成功'}
  async function rotate(){
@@ -31,9 +33,9 @@
  <div class="actions"><button disabled={busy} onclick={toggleAuto}>{workspace.auto.enabled?'暂停自动发布':'开启自动发布'}</button><button class="solid" disabled={busy} onclick={()=>go('publish')}>校验并发布</button></div></div>
  {#if workspace.auto.error}<p class="error">{workspace.auto.error}</p>{/if}
  <div class="actions"><button disabled={busy} onclick={()=>go('preview')}>查看配置差异</button><button disabled={busy} onclick={()=>go('candidate')}>试构建全部配置</button><button disabled={busy} onclick={()=>go('yaml')}>查看候选 YAML</button></div>
- <div class="list">{#each workspace.releases as r}<article><div><b>发布 #{r.id}</b><small>{new Date(r.at*1000).toLocaleString()} · {r.actor}</small></div>{#if r.id===workspace.live.id}<span class="tag">生效中</span>{:else if r.unified}<button disabled={busy} onclick={()=>go('rollback',String(r.id))}>恢复</button>{:else}<small>仅供查阅</small>{/if}</article>{/each}</div>
 </section>
+<LogList kind="releases" role={workspace.role} live={workspace.live.id} revision={workspace.revision} restore={id=>go('rollback',String(id))} onclear={clearedReleases}/>
 <section class="panel"><div class="sectionhead"><div><h3>地址与密钥</h3><p>统一地址共用一枚密钥；给长期设备登记独立地址后，撤销一台不影响其他设备。</p></div><button disabled={busy} onclick={rotate}>更换统一密钥</button></div>
  <p class="intro">换客户端格式时，请到「设备管理 → 设置」里为这台设备更换令牌并重新导入，旧地址不会突然收到另一种语法。</p>
 </section>
-<Operations workspace={workspace} {notify} {refresh}/>
+<Operations {logUpdate} workspace={workspace} {notify} {refresh}/>
