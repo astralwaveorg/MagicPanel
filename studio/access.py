@@ -2,7 +2,7 @@
 from fastapi import HTTPException
 
 ROLES={"admin":"管理员","editor":"编辑者","publisher":"发布者","reader":"只读"}
-READ_SAFE={"ordering","state","metrics","quality","rule-repo","rule-repo/file","rule-repo/history","released-rules","inventory/refs","inventory/rules","inventory/compat","status","plan","tuning","devices"}
+READ_SAFE={"ordering","state","metrics","quality","rule-repo","rule-repo/file","rule-repo/history","released-rules","inventory/refs","inventory/rules","inventory/compat","status","plan","scenarios","tuning","devices"}
 EDITOR={"node-check","ordering","payload-order","edit","node-preview","assistant","refresh","rule-repo/review","rule-repo/apply","inventory/node","candidate"}
 PUBLISH={"release","rollback","candidate"}
 # Read-only requests that happen to use POST (they never change stored state).

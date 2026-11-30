@@ -588,6 +588,7 @@ def plan(template:str,network:str="default",user=Depends(actor)):
     from . import intent
     with s.tx() as c:
         rev,w=s.workspace(c)
+        if template not in w["templates"]:raise ValueError("找不到这个草稿模板，请重新选择参照目标")
         from .delivery import published_entry
         try:_,cat=subs.catalog(c,subs.issue(c))
         except HTTPException as exc:
@@ -598,6 +599,11 @@ def plan(template:str,network:str="default",user=Depends(actor)):
         data=intent.plan(w,template,network,entry,published)
         data.update(revision=rev,scenarios=w.get("scenarios",[]))
         return data
+
+
+@app.get("/api/scenarios")
+def saved_scenarios(user=Depends(actor)):
+    with s.tx() as c:return s.workspace(c)[1].get("scenarios",[])
 
 
 @app.post("/api/replay")

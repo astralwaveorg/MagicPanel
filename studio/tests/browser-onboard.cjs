@@ -12,7 +12,7 @@ if (new URL(origin).hostname !== '127.0.0.1' || !['direct','proxy','split'].incl
     const button = name => p.getByRole('button',{name,exact:true}).first()
     const nav = async name => {
       const menu = p.getByRole('navigation'), target = menu.getByRole('button',{name,exact:true})
-      if (!await target.isVisible()) await menu.getByRole('button',{name:'更多',exact:true}).click()
+      if (!await target.isVisible()) await menu.getByRole('button',{name:'更多功能',exact:true}).click()
       await target.click()
     }
     const read = async path => {
@@ -24,8 +24,8 @@ if (new URL(origin).hostname !== '127.0.0.1' || !['direct','proxy','split'].incl
     await p.getByLabel('用户名').fill('review')
     await p.getByLabel('密码',{exact:true}).fill(process.env.STUDIO_QA_PASSWORD)
     await button('登录').click()
-    await p.getByRole('heading',{name:'设备',exact:true}).waitFor()
-    await nav('快速领取')
+    await p.getByRole('heading',{name:'设备管理',exact:true}).waitFor()
+    await nav('订阅地址')
     await button('Windows').click()
     assert(await button('复制订阅地址').isDisabled())
     assert.equal(await p.locator('a[href*="install-config"]').count(),0)
@@ -41,7 +41,7 @@ if (new URL(origin).hostname !== '127.0.0.1' || !['direct','proxy','split'].incl
       await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
       assert.equal(await draft.inputValue(),'尚未保存的会议')
     }
-    await nav('设备')
+    await nav('设备管理')
     await button('接入第一个来源').click()
     await p.getByLabel('上网偏好').selectOption(mode)
     await p.getByLabel('来源名称').fill('Fixture')
@@ -66,7 +66,7 @@ if (new URL(origin).hostname !== '127.0.0.1' || !['direct','proxy','split'].incl
     if (failedId) assert.equal(id,failedId)
     await url.waitFor({state:'hidden'})
     // Stay on the claim page as publication happens: links must appear without reloading.
-    await nav('快速领取')
+    await nav('订阅地址')
     await button('Android').click()
     await p.getByLabel('客户端',{exact:true}).selectOption('flclash')
     const deadline=Date.now()+100000

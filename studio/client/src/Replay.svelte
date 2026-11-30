@@ -6,8 +6,7 @@
  let domain=$state('api.example.com'),ip=$state(''),port=$state(''),process=$state(''),network=$state('tcp')
  let cmpNet=$state(''),cmpRelease=$state(''),result=$state<any>(null),error=$state(''),busy=$state(false),scenarios=$state<any[]>([]),saveName=$state('')
  const profiles=$derived(entries(workspace.profiles))
- let tid=$derived(`${target.profile}-${target.engine}`)
- $effect(()=>{tid=`${target.profile}-${target.engine}`})
+ let scenarioError=$state('')
  function pick(field:string,value:string){onTarget({...target,[field]:value,device:undefined})}
  async function run(){
   busy=true;error='';result=null
@@ -20,7 +19,7 @@
    result=await api('replay',body)
   }catch(e){error=(e as Error).message}finally{busy=false}
  }
- async function loadScenarios(){try{const p=await api('plan?'+new URLSearchParams({template:tid,network:target.network}));scenarios=p.scenarios||[]}catch{scenarios=[]}}
+ async function loadScenarios(){scenarioError='';try{scenarios=await api('scenarios')}catch(e){scenarioError=(e as Error).message}}
  onMount(()=>{void loadScenarios();void run()})
  async function saveScenario(){
   if(!saveName.trim()){error='请填写场景名称';return}
@@ -68,6 +67,7 @@
  </div>
  <div class="actions"><button class="solid" disabled={busy} onclick={run}>{busy?'计算中…':'回放'}</button><button disabled={busy||!saveName.trim()} onclick={saveScenario}>保存场景</button></div>
 </section>
+{#if scenarioError}<p class="error" role="alert">未能读取已保存的场景：{scenarioError} <button onclick={loadScenarios}>重试读取</button></p>{/if}
 {#if scenarios.length}<section class="panel"><div class="sectionhead"><div><h3>已保存的场景</h3><p>场景只是已知样例，不代表对任意请求的等价性证明。</p></div></div>
  <div class="list">{#each scenarios as s}<article><div><b>{s.name}</b><small>{s.request.domain||s.request.ip||s.request.process||''} {s.network}</small></div><button onclick={()=>applyScenario(s)}>回放</button></article>{/each}</div></section>{/if}
 {#if result}

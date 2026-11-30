@@ -20,9 +20,10 @@
  const ruleTabs=['客户端规则','远程规则','规则条目','仓库规则集']
  let s=$state<State|null>(null), d=$state<Detail|null>(null),page=$state<PageName>('devices'),asset=$state(ruleTabs[0]),pid=$state(''),tid=$state(''),query=$state(''),msg=$state(''),err=$state(''),busy=$state(false),ready=$state(false),form=$state<Form|null>(null),replayOpen=$state(false)
  let target=$state<Target>(loadTarget()),selGroup=$state(''),serial=0;let timer:ReturnType<typeof setTimeout>
- const pages:[PageName,string][]=[['devices','设备'],['policy','分流策略'],['maintain','维护'],['templates','平台模板'],['rules','规则管理'],['nodes','节点来源'],['converter','订阅转换'],['subscription','快速领取']]
+ const pages:[PageName,string][]=[['devices','设备管理'],['subscription','订阅地址'],['policy','分流策略'],['nodes','节点管理'],['rules','规则管理'],['templates','平台模板'],['converter','订阅转换'],['maintain','系统维护']]
  let expandedNav=$state(false)
- const primaryTabs:PageName[]=['devices','policy','maintain']
+ const visiblePages=$derived(pages.filter(([k])=>s?.role==='admin'||!['devices','subscription','converter'].includes(k)))
+ const primaryTabs=$derived(visiblePages.slice(0,3).map(([k])=>k))
  let theme=$state(document.documentElement.dataset.theme||'dark')
  function switchTheme(){theme=theme==='dark'?'light':'dark';document.documentElement.dataset.theme=theme;try{localStorage.setItem('studio.theme',theme)}catch{}}
  let healthFilter=$state(''), ruleDest=$state('')
@@ -129,14 +130,14 @@
  <main class="entry"><section class="loginart"><span class="tile"><Icon name="networks"/></span><h1>配置与订阅</h1><p>管理分流规则，为设备生成订阅。</p><RouteArt/></section><div class="signin"><h2>登录</h2><form onsubmit={signin}><label>用户名<input name="username" autocomplete="username" required></label><label>密码<input name="password" type="password" autocomplete="current-password" required></label><button class="solid" disabled={busy||!ready}>{busy?'正在登录…':'登录'}</button></form>{#if err}<p class="error" role="alert">{err}</p>{/if}</div></main>
 {:else}
  <header><a href="#devices" class="logo" onclick={e=>{e.preventDefault();navigate('devices')}}>{@render brand()}</a><div class="user">{@render themeButton()}<span class="account">{s.user}</span><button class="logout" onclick={logout}>退出</button></div></header>
- <div class="layout"><aside class="sidebar"><small class="side-caption">工作区</small><nav aria-label="主导航" class:expanded={expandedNav}>{#each pages.filter(([k])=>s?.role==='admin'||!['devices','subscription','converter'].includes(k)) as [key,name]}<button class:nav-extra={!primaryTabs.includes(key)} class:active={page===key||(key==='templates'&&page==='platform')} aria-current={page===key?'page':undefined} onclick={()=>navigate(key)}><Icon name={key==='subscription'?'home':key}/><span>{name}</span></button>{/each}<button class="nav-more" class:active={expandedNav||!primaryTabs.includes(page)} aria-expanded={expandedNav} onclick={()=>expandedNav=!expandedNav}><Icon name="sliders"/><span>{expandedNav?'收起':'更多'}</span></button></nav><div class="sidehelp"><span class="dot"></span> 生效版本 #{s.live.id}</div></aside>
+ <div class="layout"><aside class="sidebar"><nav aria-label="主导航" class:expanded={expandedNav}>{#each visiblePages as [key,name]}<button class:nav-extra={!primaryTabs.includes(key)} class:active={page===key||(key==='templates'&&page==='platform')} aria-current={(page==='platform'?'templates':page)===key?'page':undefined} onclick={()=>navigate(key)}><Icon name={key}/><span>{name}</span></button>{/each}<button class="nav-more" class:active={expandedNav||!primaryTabs.includes(page)} aria-expanded={expandedNav} onclick={()=>expandedNav=!expandedNav}><Icon name="sliders"/><span>{expandedNav?'收起菜单':'更多功能'}</span></button></nav><div class="sidehelp"><span class="dot"></span> 生效版本 #{s.live.id}</div></aside>
  <main class="workspace" id="main">{#if page==='platform'}<button class="back-link" onclick={()=>navigate('templates')}>‹ 平台模板</button>{/if}
  {#if err}<div class="error" role="alert">{err} <button onclick={()=>{err='';reload().catch(e=>err=e.message)}}>重新加载</button></div>{/if}
  {#key page+target.profile+target.engine+target.network+target.device}<div class="page-body">
  {#if page==='devices'}
  <Devices workspace={s} {go} {notify} refresh={reload} navigate={(p,t)=>navigate(p as PageName,t)} openTarget={t=>navigate('rules',t)}/>
  {:else if page==='policy'}
- <Policy workspace={s} {target} {go} {notify} refresh={reload} navigate={(p,t)=>navigate(p as PageName,t)}/>
+ <Policy workspace={s} {target} {notify} refresh={reload} navigate={(p,t)=>navigate(p as PageName,t)}/>
  {:else if page==='maintain'}
  <Maintain workspace={s} {go} {notify} refresh={reload} {busy}/>
  {:else if page==='subscription'}
@@ -159,7 +160,7 @@
  <div class="tabs">{#each ruleTabs as x}<button class:chosen={asset===x} aria-pressed={asset===x} onclick={()=>{asset=x;query=''}}>{x}</button>{/each}</div>
  {@render ruleList(asset)}
  {:else if page==='nodes'&&d}
- <div class="title"><div><h1>节点来源</h1><p>管理节点、检查客户端适配，或更新订阅来源。</p></div><button disabled={!allowed('ai')} onclick={()=>go('ai')}><Icon name="spark" size={16}/> 配置助手</button></div>
+ <div class="title"><div><h1>节点管理</h1><p>管理节点、检查客户端适配，或更新订阅来源。</p></div><button disabled={!allowed('ai')} onclick={()=>go('ai')}><Icon name="spark" size={16}/> 配置助手</button></div>
  <div class="tabs">{#each ['节点','订阅来源','客户端适配'] as x}<button class:chosen={asset===x} aria-pressed={asset===x} onclick={()=>{asset=x;query=''}}>{x}</button>{/each}</div>
  {@render ruleList(asset)}
  {/if}

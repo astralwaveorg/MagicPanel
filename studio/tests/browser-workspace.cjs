@@ -12,13 +12,22 @@ try{
  const ctx=await browser.newContext({viewport:{width,height:850},permissions:['clipboard-read','clipboard-write']})
  const p=await ctx.newPage(),errors=[];p.setDefaultTimeout(9000);p.on('pageerror',e=>errors.push(e.message))
  if(process.env.STUDIO_QA_DEBUG)p.on('request',r=>{const b=r.postData()||'';if(r.url().includes('/api/edit')&&b.includes('device_save'))console.log('DEV-EDIT',b)})
- const nav=async n=>{const menu=p.getByRole('navigation');const button=menu.getByRole('button',{name:n,exact:true});if(!await button.isVisible())await menu.getByRole('button',{name:'更多',exact:true}).click();await button.click()}
+ const nav=async n=>{const menu=p.getByRole('navigation');const button=menu.getByRole('button',{name:n,exact:true});if(!await button.isVisible())await menu.getByRole('button',{name:'更多功能',exact:true}).click();await button.click()}
  const fits=async(stage)=>{const over=await p.evaluate(()=>Array.from(document.querySelectorAll('body *')).filter(e=>e.getBoundingClientRect().right>innerWidth+1).slice(0,4).map(e=>[e.tagName,e.className]));if(await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth))layoutErrors.push('overflow: '+stage+' '+width+' '+JSON.stringify(over))}
  const waitFor=async(fn,label)=>{try{await p.waitForFunction(fn,null,{timeout:12000})}catch(e){throw Error('wait '+label+' href='+(await p.evaluate(()=>location.href))+' alerts='+(await p.evaluate(()=>Array.from(document.querySelectorAll('[role=alert]')).map(x=>x.textContent.slice(0,120)).join('|')))+' body='+(await p.evaluate(()=>document.body.innerText.slice(0,500).replace(/\n/g,' / '))))}}
  const shot=async stage=>{if(!shots||![390,1366].includes(width))return;await p.evaluate(()=>window.scrollTo(0,0));await p.screenshot({path:shots+'/'+stage+'-'+width+'.png',fullPage:false})}
  await p.goto(origin);await fits('login');await p.getByLabel('用户名').fill('review');await p.getByLabel('密码',{exact:true}).fill(process.env.STUDIO_QA_PASSWORD);await p.getByRole('button',{name:'登录',exact:true}).click()
  // Cold start: the device page asks for a source and explains the three preferences.
- await p.getByRole('heading',{name:'设备',exact:true}).waitFor();await fits('devices cold start')
+ await p.getByRole('heading',{name:'设备管理',exact:true}).waitFor();await fits('devices cold start')
+ const menu=p.getByRole('navigation',{name:'主导航'})
+ const names=['设备管理','订阅地址','分流策略','节点管理','规则管理','平台模板','订阅转换','系统维护']
+ const visibleLabels=()=>menu.locator('button:visible').allTextContents().then(x=>x.map(t=>t.trim()))
+ if(width<=780){
+  assert.deepEqual(await visibleLabels(),[...names.slice(0,3),'更多功能'])
+  await menu.getByRole('button',{name:'更多功能'}).click()
+  assert.deepEqual(await visibleLabels(),[...names,'收起菜单'])
+  await menu.getByRole('button',{name:'收起菜单'}).click()
+ }else assert.deepEqual(await visibleLabels(),names)
  assert.equal(await p.getByRole('button',{name:'复制订阅地址'}).count(),0,'a proxy-intent workspace without nodes must not offer import')
  await p.getByRole('button',{name:'接入第一个来源',exact:true}).click()
  await p.getByLabel('来源名称').waitFor()
@@ -30,7 +39,7 @@ try{
  assert.equal(await p.getByRole('heading',{name:'规则管理',exact:true}).count(),0,'choosing a preference must not navigate away')
  assert.equal(await p.getByLabel('来源名称').inputValue(),'界面验收')
  await p.getByLabel('上网偏好').selectOption('direct')
- assert.equal(await p.getByRole('heading',{name:'设备',exact:true}).count(),1)
+ assert.equal(await p.getByRole('heading',{name:'设备管理',exact:true}).count(),1)
  assert.equal(await p.getByRole('button',{name:'接入并检查'}).count(),1,'the submit action stays in the wizard')
  // The first submitted preference is deliberately not the default one.
  await p.getByLabel('上网偏好').selectOption('split')
@@ -40,7 +49,7 @@ try{
  assert.equal(await p.getByLabel('来源名称').inputValue(),'界面验收')
  await fits('source failure');await shot('source-failure');await p.getByRole('button',{name:'取消',exact:true}).click()
  // Use a self-built node so the whole flow stays offline and deterministic.
- await nav('节点来源');await p.getByRole('button',{name:'节点',exact:true}).click()
+ await nav('节点管理');await p.getByRole('button',{name:'节点',exact:true}).click()
  await p.getByRole('button',{name:'手动录入',exact:true}).click()
  await p.getByRole('button',{name:'下一步'}).click()
  const entry=p.getByRole('dialog');await entry.getByLabel('节点名称').fill('QA-'+width)
@@ -49,20 +58,20 @@ try{
  await p.locator('.list article').filter({hasText:'QA-'+width}).getByRole('button',{name:'编辑'}).waitFor()
  await fits('manual inventory')
  // Publish from the maintenance page.
- await nav('维护');await fits('maintain')
+ await nav('系统维护');await fits('maintain')
  await p.getByRole('button',{name:'校验并发布'}).click()
  await p.getByRole('dialog').getByRole('button',{name:'校验并发布'}).click()
  await p.getByRole('status').filter({hasText:'已发布'}).waitFor()
  // Register an Android device on the mobile carrier line and import it.
- await nav('设备')
+ await nav('设备管理')
  await p.getByRole('button',{name:/添加我的第一台设备|添加设备/}).first().click()
  const dlg=p.getByRole('dialog');await dlg.getByLabel('设备别名').fill('我的手机');await dlg.getByLabel('平台').selectOption('platform-android')
  await dlg.getByRole('button',{name:'下一步'}).click()
  const step=p.getByRole('dialog');await step.getByLabel('默认线路').selectOption('mobile');await step.getByRole('button',{name:'保存设备'}).click()
  const card=p.locator('.list article').filter({hasText:'我的手机'});await card.getByRole('button',{name:'生效规则'}).waitFor()
  assert(await card.getByText('尚未发布').first().isVisible(),'a device outside the live release must not claim to be published')
- await nav('维护');await p.getByRole('button',{name:'校验并发布'}).click();await p.getByRole('dialog').getByRole('button',{name:'校验并发布'}).click()
- await p.getByRole('status').filter({hasText:'已发布'}).waitFor();await nav('设备')
+ await nav('系统维护');await p.getByRole('button',{name:'校验并发布'}).click();await p.getByRole('dialog').getByRole('button',{name:'校验并发布'}).click()
+ await p.getByRole('status').filter({hasText:'已发布'}).waitFor();await nav('设备管理')
  await card.getByRole('link',{name:'导入'}).waitFor()
  assert.equal(await card.getByRole('link',{name:'导入'}).count(),1,'the phone must get exactly one import action')
  await card.getByRole('button',{name:'复制'}).click();await p.getByRole('status').filter({hasText:'已复制'}).waitFor()
@@ -89,7 +98,7 @@ try{
  await fits('replay')
  await p.getByRole('button',{name:'收起回放'}).click()
  // Change the line on the device card and confirm the target follows, not a global default.
- await nav('设备');await card.getByRole('button',{name:'设置'}).click()
+ await nav('设备管理');await card.getByRole('button',{name:'设置'}).click()
  const edit=p.getByRole('dialog');await edit.getByRole('button',{name:'下一步'}).click()
  await p.getByRole('dialog').getByLabel('默认线路').selectOption('telecom');await p.getByRole('dialog').getByRole('button',{name:'保存设备'}).click()
  await card.getByRole('button',{name:'生效规则'}).click()
@@ -119,9 +128,9 @@ try{
  })
  const seededEntry=seeded.entry
  if(process.env.STUDIO_QA_DEBUG)console.log('seed',JSON.stringify(seeded))
- await nav('设备')
+ await nav('设备管理')
  await p.reload()
- await p.getByRole('heading',{name:'设备',exact:true}).waitFor()
+ await p.getByRole('heading',{name:'设备管理',exact:true}).waitFor()
  if(process.env.STUDIO_QA_DEBUG)console.log('cards',await p.locator('.list article').allTextContents())
  const emptyCard=p.locator('article').filter({hasText:'NoNodeDesktop'});await emptyCard.getByRole('button',{name:'复制'}).waitFor()
  assert.equal(seededEntry.state,'no_proxy')
@@ -130,7 +139,7 @@ try{
  assert(await emptyCard.getByText(seededEntry.reason).isVisible(),'the card explains why it is not ready')
  await fits('no proxy device')
  // The device remembers which client application to import into.
- await nav('设备')
+ await nav('设备管理')
  const phoneCard=p.locator('.list article').filter({hasText:'我的手机'})
  await phoneCard.getByRole('button',{name:'设置'}).waitFor()
  if(process.env.STUDIO_QA_DEBUG)console.log('after',await p.locator('.list article').allTextContents())
@@ -159,16 +168,16 @@ try{
  // Direct-only preference still allows claiming, with an explicit note and no fake readiness.
  await nav('分流策略');await p.getByLabel('偏好').selectOption('direct');await p.getByRole('button',{name:'保存偏好'}).click()
  await p.getByRole('status').filter({hasText:'已写入草稿'}).waitFor();await fits('direct intent');await shot('policy')
- await nav('维护')
+ await nav('系统维护')
  await p.getByRole('button',{name:'校验并发布'}).click();await p.getByRole('dialog').getByRole('button',{name:'校验并发布'}).click()
  await p.getByRole('status').filter({hasText:'已发布'}).waitFor()
- await nav('快速领取');await p.getByRole('button',{name:'复制订阅地址'}).waitFor()
+ await nav('订阅地址');await p.getByRole('button',{name:'复制订阅地址'}).waitFor()
  await fits('quick claim direct')
  assert(await p.getByText('纯直连').first().isVisible());await shot('quick-claim')
  // A derived platform can be inspected but not edited, including after a reload.
  for(const os of ['Linux','OpenWrt']){
-  await nav('快速领取')
-  await p.getByRole('heading',{name:'快速领取',exact:true}).waitFor()
+  await nav('订阅地址')
+  await p.getByRole('heading',{name:'订阅地址',exact:true}).waitFor()
   await p.locator('.platform-picker button').first().waitFor()
   const platformButton=p.getByRole('button',{name:os,exact:true})
   if(await platformButton.count()===0)await p.getByRole('button',{name:'其他平台'}).click()
@@ -235,11 +244,38 @@ try{
    await p.getByRole('region',{name:'调整引用顺序'}).getByRole('button',{name:'取消'}).click()
   }
  }
- await nav('节点来源');await p.getByRole('button',{name:'客户端适配',exact:true}).click();await p.getByRole('heading',{name:'客户端节点适配'}).waitFor();await fits('native compatibility')
+ await nav('节点管理');await p.getByRole('button',{name:'客户端适配',exact:true}).click();await p.getByRole('heading',{name:'客户端节点适配'}).waitFor();await fits('native compatibility')
  await p.getByRole('button',{name:'订阅来源',exact:true}).click();await fits('sources')
  assert(await p.locator('.list article').filter({hasText:'界面验收'}).count()>=1)
  await nav('分流策略');await fits('policy')
- await nav('维护');await p.getByRole('heading',{name:'最近操作'}).waitFor();await fits('operations')
+ await nav('系统维护');await p.getByRole('heading',{name:'最近操作'}).waitFor();await fits('operations')
+ if(width===1366){
+  // Imported and migrated templates have opaque IDs and user-defined group names.
+  const read=async path=>(await p.request.get(origin+'/api/'+path)).json()
+  const change=async(op,data)=>{
+   const r=await p.request.post(origin+'/api/edit',{headers:{'X-Studio':'1'},data:{op,data,revision:(await read('state')).revision}})
+   assert.equal(r.status(),200)
+  }
+  await change('template_import',{name:'出差电脑',platform:'windows',engine:'mihomo',yaml:'proxy-groups:\n- {name: 出差出口, type: select, proxies: [DIRECT]}\nrules: ["MATCH,出差出口"]'})
+  const [pid,pf]=Object.entries((await read('state')).profiles).find(([,v])=>v.name==='出差电脑')
+  assert.notEqual(pf.adapters.mihomo,pid+'-mihomo')
+  await change('scenario_save',{name:'出差会议',request:{domain:'meeting.example'}})
+  await p.goto(origin+'/#policy?profile='+pid+'&engine=mihomo&network=telecom');await p.reload()
+  await p.getByRole('heading',{name:'这份配置会怎么走'}).waitFor()
+  assert.equal(await p.getByLabel('参照目标').inputValue(),pf.adapters.mihomo)
+  assert.equal(await p.getByLabel('业务策略组').inputValue(),'出差出口')
+  assert.equal(await p.getByLabel('线路',{exact:true}).inputValue(),'telecom')
+  await p.getByLabel('选择方式').selectOption('fallback')
+  await p.getByRole('button',{name:'保存线路例外'}).click()
+  await p.getByRole('status').filter({hasText:'线路例外已保存'}).waitFor()
+  assert.equal((await read('state')).networks.telecom.groups['出差出口'].type,'fallback')
+  await p.goto(origin+'/#policy?profile=platform-ios&engine=surge&network=default')
+  await p.getByText(/当前客户端没有独立的草稿模板/).waitFor()
+  assert(await p.getByRole('button',{name:'保存线路例外'}).isDisabled())
+  await nav('规则管理');await p.getByRole('button',{name:'回放与解释'}).click()
+  await p.getByText('出差会议',{exact:true}).waitFor()
+  await p.goto(origin+'/#home');await p.getByRole('heading',{name:'订阅地址',exact:true}).waitFor()
+ }
  await p.getByRole('button',{name:'退出',exact:true}).click();await p.getByRole('button',{name:'登录',exact:true}).waitFor();assert.deepEqual(errors,[])
  await ctx.close()
  assert.equal(layoutErrors.length,0,layoutErrors.join('\n'))

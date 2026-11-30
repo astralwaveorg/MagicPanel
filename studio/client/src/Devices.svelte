@@ -38,7 +38,7 @@
    await refresh()
    if(wantSource){
     try{await api('refresh',{kind:'source',key:id})}
-    catch(e){await refresh();error='来源已保存，但首次抓取失败：'+(e as Error).message+'。可以修改地址后重试，或到「节点来源」查看原因。';return}
+    catch(e){await refresh();error='来源已保存，但首次抓取失败：'+(e as Error).message+'。可以修改地址后重试，或到「节点管理」查看原因。';return}
     await refresh()
    }
    wizard=false
@@ -72,7 +72,7 @@
   try{await api('edit',{revision:workspace.revision,op:'device_save',data:{id:d.id,name:d.name,template:d.template,engine:d.engine,app:d.app||'',network:d.network||'default',enabled:!d.enabled}});await refresh()}catch(e){error=(e as Error).message}
  }
 </script>
-<div class="title"><div><h1>设备</h1><p>先接入来源和上网偏好，再为手机、电脑分别取得可持续更新的配置。</p></div><span class="version"><i></i> 生效版本 #{workspace.live?.id}</span></div>
+<div class="title"><div><h1>设备管理</h1><p>先接入来源和上网偏好，再为手机、电脑分别取得可持续更新的配置。</p></div><span class="version"><i></i> 生效版本 #{workspace.live?.id}</span></div>
 {#if error}<div class="error" role="alert">{error} <button onclick={()=>error=''}>重试</button></div>{/if}
 {#if !workspace.devices.length||pending||wizard}
 <section class="panel">
@@ -93,8 +93,8 @@
  <div class="actions"><button class="solid" disabled={busy||(mode!=='direct'&&(!name.trim()||!url.trim()))} onclick={onboard}>{busy?'正在接入…':'接入并检查'}</button><button disabled={busy} onclick={()=>wizard=false}>取消</button></div>
  {/if}
  {#if !hasSource&&!hasNodes&&!wizard}
- <div class="actions"><button onclick={()=>navigate('subscription')}>快速领取统一地址</button><button onclick={()=>navigate('nodes')}>自建节点</button></div>
- <p class="intro">也可以先在「节点来源」手动录入自建节点，再回到这里选择设备。</p>
+ <div class="actions"><button onclick={()=>navigate('subscription')}>获取订阅地址</button><button onclick={()=>navigate('nodes')}>自建节点</button></div>
+ <p class="intro">也可以先在「节点管理」手动录入自建节点，再回到这里选择设备。</p>
  {/if}
 </section>
 {/if}
@@ -123,7 +123,7 @@
  </div></article>
 {/each}</div>
 {:else if hasNodes}
-<div class="actions"><button class="solid" onclick={()=>go('device-new')}>添加设备</button><button onclick={()=>navigate('subscription')}>快速领取统一地址</button></div>
+<div class="actions"><button class="solid" onclick={()=>go('device-new')}>添加设备</button><button onclick={()=>navigate('subscription')}>获取订阅地址</button></div>
 <p class="intro">还没有登记设备。统一地址仍可领取；登记后会得到独立令牌，撤销一台不影响其他设备。</p>
 {/if}
 {#if plan&&plan.business?.length}

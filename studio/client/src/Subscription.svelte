@@ -55,7 +55,7 @@
  async function copy(){try{await navigator.clipboard.writeText(url);justCopied=true;clearTimeout(timer);timer=setTimeout(()=>justCopied=false,2000);notify('已复制订阅地址')}catch{shown=true;notify('请展开「地址与密钥」手动复制')}}
  function openRules(){if(!p)return;onTarget({profile:pid,engine,network})}
 </script>
-<div class="title"><div><h1>快速领取</h1><p>不登记设备时，用统一地址领取当前生效的配置。登记设备后会得到独立令牌。</p></div><span class="version"><i></i> 生效版本 #{release}</span></div>
+<div class="title"><div><h1>订阅地址</h1><p>选择平台、客户端和线路，复制订阅地址或直接导入。需要单独撤销某台设备的地址时，到「设备管理」登记。</p></div><span class="version"><i></i> 生效版本 #{release}</span></div>
 {#if error}<div class="error" role="alert">{error} <button onclick={load}>重试</button></div>{:else if !loaded}<div class="panel placeholder">正在读取订阅…</div>{:else}
 {#if info?.state==='direct'}<p class="intro">你的偏好是纯直连：这份配置只包含直连和明确的拒绝规则，可以立即领取。</p>{/if}
 <div class="delivery-grid"><section class="setup-card">
