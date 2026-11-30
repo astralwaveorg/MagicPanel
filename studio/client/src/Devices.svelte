@@ -2,11 +2,11 @@
  import {api,type State,type Intent} from './net'
  import {clients,install} from './clients'
  import {appFor,type Target} from './target'
- import Icon from './Icon.svelte'
  import NodeFeeds from './NodeFeeds.svelte'
  let {workspace,go,notify,refresh,navigate,openTarget}:{workspace:State,go:(a:string,id?:string)=>Promise<void>,notify:(v:string)=>void,refresh:()=>Promise<void>,navigate:(page:string,t?:Partial<Target>)=>void,openTarget:(t:Target)=>void}=$props()
  let plan=$state<any>(null),error=$state(''),busy=$state(false),wizard=$state(false)
  let name=$state(''),url=$state(''),mode=$state<Intent['mode']>('proxy'),advanced=$state(false),interval=$state('21600'),managed=$state('yes')
+ let expandedDevice=$state('')
  let links=$state<Record<string,string>>({})
  const stages:Record<string,string>={draft:'尚未发布',published:'已发布',downloaded:'设备已拉取',confirmed:'设备已确认',observed:'已收到命中反馈'}
  const readinessLabels:Record<string,string>={ready:'可以导入',direct:'纯直连',direct_with_exceptions:'仍有代理例外',no_proxy:'没有代理出口',direct_only:'默认出口是直连',blocked:'不可交付',retained:'沿用旧版',partial:'部分组无候选',missing:'尚未发布'}
@@ -73,11 +73,19 @@
   try{await api('edit',{revision:workspace.revision,op:'device_save',data:{id:d.id,name:d.name,template:d.template,engine:d.engine,app:d.app||'',network:d.network||'default',enabled:!d.enabled}});await refresh()}catch(e){error=(e as Error).message}
  }
 </script>
-<div class="title"><div><h1>设备管理</h1><p>先接入来源和上网偏好，再为手机、电脑分别取得可持续更新的配置。</p></div><span class="version"><i></i> 生效版本 #{workspace.live?.id}</span></div>
+<div class="device-mast">
+ <div class="device-bar">
+  <div class="identity"><h1>设备管理</h1>{#if workspace.live}<span class="version"><i></i>生效 #{workspace.live.id}</span>{/if}</div>
+  {#if workspace.devices.length}
+   <button class="solid add-device" onclick={()=>go('device-new')}>添加设备</button>
+   <div class="feed-slot"><NodeFeeds release={workspace.live?.id} {notify}/></div>
+  {/if}
+ </div>
+</div>
 {#if error}<div class="error" role="alert">{error} <button onclick={()=>error=''}>重试</button></div>{/if}
 {#if !workspace.devices.length||pending||wizard}
-<section class="panel">
- <div class="sectionhead"><div><h3>{head.label}</h3><p>{head.why}</p></div>
+<section class="panel onboarding">
+ <div class="onboard-heading"><div><h2>{head.label}</h2>{#if head.why}<p>{head.why}</p>{/if}</div>
  {#if head.action==='onboard'&&!wizard}<button class="solid" onclick={openSource}>接入第一个来源</button>
  {:else if head.action==='device-new'}<button class="solid" onclick={()=>go('device-new')}>添加设备</button>
  {:else if pending}<span class="tag">正在检查</span>{/if}</div>
@@ -95,39 +103,44 @@
  {/if}
  {#if !hasSource&&!hasNodes&&!wizard}
  <div class="actions"><button onclick={()=>navigate('subscription')}>获取订阅地址</button><button onclick={()=>navigate('nodes')}>自建节点</button></div>
- <p class="intro">也可以先在「节点管理」手动录入自建节点，再回到这里选择设备。</p>
+
+ {:else if hasNodes&&!workspace.devices.length&&!wizard}
+ <button onclick={()=>navigate('subscription')}>获取订阅地址</button>
  {/if}
 </section>
 {/if}
-<NodeFeeds release={workspace.live?.id} {notify}/>
 {#if workspace.devices.length}
-<div class="sectionhead"><h2>我的设备</h2><div class="actions"><button onclick={()=>go('device-new')}>添加设备</button></div></div>
-<div class="list">{#each workspace.devices as d}
+<div class="list device-list" role="region" aria-label="我的设备">{#each workspace.devices as d (d.id)}
  {@const ready=d.readiness||{state:'missing',claimable:false,reason:'这台设备还没有发布产物。'}}
- <article><div><b>{d.name}</b>
-  {#if d.scope==='type'}<small>同类设备共用{d.legacy_links?' · 兼容 '+d.legacy_links+' 个旧地址':''} · 回执仅代表提交回执的客户端</small>{/if}
-  <small>{(d.profile||'').replace('platform-','')} · {appFor(d.engine)}{d.app?' · '+d.app:''} · {workspace.networks[d.network||'default']?.name||'默认线路'}{d.enabled?'':' · 已停用'}</small>
-  <small>{stages[d.stage||'draft']||'未知'}{d.stage!=='confirmed'&&d.stage!=='observed'?' · 客户端是否已应用：未知':''}{d.downloaded_at?' · 上次拉取 '+new Date(d.downloaded_at*1000).toLocaleString():''}{d.confirmed_at?' · 确认 '+new Date(d.confirmed_at*1000).toLocaleString():''}</small>
-  {#if d.stale_confirmation}<small>上次确认的是发布 #{d.confirm_release}，当前内容版本 #{d.content_release} 仍未知。</small>{/if}
-  {#if d.format_matches===false&&d.stage==='draft'&&d.published_format}<small class="error" role="status">客户端格式已更换，新格式尚未发布；发布前这台设备的地址会拒绝下载，不会返回旧语法。</small>{/if}
-  {#if ready.state!=='ready'}<small class="error" role="status">{readinessLabels[ready.state]||ready.state}：{ready.reason}</small>
-  {:else}<small>默认出口：{ready.egress?.group||'默认出口'} · {ready.egress?.first||'未知'}{ready.egress?.note?'（'+ready.egress.note+'）':''}</small>{/if}
+ {@const available=d.enabled&&ready.claimable}
+ <article class="device-row"><div class="device-overview"><b>{d.name}</b>
+  <small>{#if d.scope!=='type'}{workspace.profiles[d.profile]?.name||d.profile?.replace('platform-','')||'未知平台'} / {appFor(d.engine)}{d.app?' · '+d.app:''} · {:else if d.app}{d.app} · {/if}{workspace.networks[d.network||'default']?.name||'默认线路'} · {d.enabled?(stages[d.stage||'draft']||'状态未知'):'已停用'}{d.scope==='type'?' · 同类共用':''}</small>
+  {#if d.stale_confirmation}<small class="notice">上次确认的是发布 #{d.confirm_release}，当前内容版本 #{d.content_release} 仍未知。</small>{/if}
+  {#if d.format_matches===false&&d.stage==='draft'&&d.published_format}<small role="status" class="notice">客户端格式已更换，新格式尚未发布；发布前此地址暂停下载。</small>{/if}
+  {#if ready.state!=='ready'}<small role="status" class="notice">{readinessLabels[ready.state]||ready.state}：{ready.reason}</small>{/if}
  </div>
- <div class="rowbtn">
-  {#if links[d.id]&&ready.claimable}<a class="button" href={links[d.id]} target="_blank" rel="noreferrer">地址</a>{/if}
-  {#if ready.claimable&&links[d.id]&&importLink(d,links[d.id])}<a class="button" href={importLink(d,links[d.id])} rel="noreferrer">导入</a>{/if}
-  <button disabled={!ready.claimable} onclick={()=>copyDevice(d)}>复制</button>
+ <div class="rowbtn quick-actions">
+  <button disabled={!available} onclick={()=>copyDevice(d)}>复制</button>
+  {#if available&&links[d.id]&&importLink(d,links[d.id])}<a class="button" href={importLink(d,links[d.id])} rel="noreferrer">导入</a>{/if}
   <button onclick={()=>openTarget({device:d.id,profile:d.profile,engine:d.engine,network:d.network||'default'})}>生效规则</button>
-  <button onclick={()=>go('device-edit',d.id)}>设置</button>
-  <button onclick={()=>go('device-preference',d.id)}>线路例外</button>
-  <button onclick={()=>go('device-feedback',d.id)}>回执与反馈</button>
-  <button onclick={()=>confirmDevice(d)}>已应用</button>
-  <button onclick={()=>toggleDevice(d)}>{d.enabled?'停用':'启用'}</button>
+  <button aria-expanded={expandedDevice===d.id} aria-controls={'device-more-'+d.id} onclick={()=>expandedDevice=expandedDevice===d.id?'':d.id}>{expandedDevice===d.id?'收起':'更多'}</button>
+ </div>
+ <div id={'device-more-'+d.id} class="device-more" hidden={expandedDevice!==d.id}>
+  {#if d.scope==='type'}<small>同类设备共用{d.legacy_links?'，兼容 '+d.legacy_links+' 个旧地址':''}；回执仅代表提交回执的客户端。</small>{/if}
+  <small>{d.stage==='confirmed'?'已确认应用':d.stage==='observed'?'已收到客户端反馈':'客户端是否已应用：未知'}{d.downloaded_at?' · 上次拉取 '+new Date(d.downloaded_at*1000).toLocaleString():''}{d.confirmed_at?' · 确认 '+new Date(d.confirmed_at*1000).toLocaleString():''}</small>
+  {#if ready.state==='ready'}<small>默认出口：{ready.egress?.first?(ready.egress.group?ready.egress.group+' → ':'')+ready.egress.first:'未知'}{ready.egress?.note?'（'+ready.egress.note+'）':''}</small>{/if}
+  <div class="rowbtn">
+   {#if available&&links[d.id]}<a class="button" href={links[d.id]} target="_blank" rel="noreferrer">地址</a>{/if}
+   <button onclick={()=>go('device-edit',d.id)}>设置</button>
+   <button onclick={()=>go('device-preference',d.id)}>线路例外</button>
+   <button onclick={()=>go('device-feedback',d.id)}>回执与反馈</button>
+   <button onclick={()=>confirmDevice(d)}>已应用</button>
+   <button onclick={()=>toggleDevice(d)}>{d.enabled?'停用':'启用'}</button>
+  </div>
  </div></article>
 {/each}</div>
-{:else if hasNodes}
-<div class="actions"><button class="solid" onclick={()=>go('device-new')}>添加设备</button><button onclick={()=>navigate('subscription')}>获取订阅地址</button></div>
-<p class="intro">还没有登记设备。统一地址仍可领取；登记后会得到独立令牌，撤销一台不影响其他设备。</p>
+{:else if !wizard}
+ <NodeFeeds release={workspace.live?.id} {notify}/>
 {/if}
 {#if plan&&plan.business?.length}
 <div class="sectionhead"><h2>业务去向</h2><div class="actions"><button onclick={()=>navigate('policy')}>调整分流策略</button></div></div>
@@ -135,3 +148,30 @@
  {#each b.samples.slice(0,3) as s}<small>{s.request} → {s.result.destination||(s.result.status==='undecidable'?'不确定：'+(s.result.reason||''):'未命中')}</small>{/each}
  {#if b.unsupported}<small class="error">{b.unsupported}</small>{/if}</div></article>{/each}</div>
 {/if}
+
+<style>
+ .device-mast{container-type:inline-size;margin-bottom:10px}
+ .device-bar{display:grid;grid-template:"identity feed add" auto / minmax(max-content,1fr) minmax(26rem,28.5rem) auto;align-items:start;gap:10px}
+ .identity{grid-area:identity;display:flex;align-items:center;gap:10px;min-height:40px}
+ h1{font-size:clamp(22px,1.9vw,28px);line-height:1.25;letter-spacing:-.035em}
+ .version{font-size:12px;padding:2px 8px}
+ .add-device{grid-area:add;min-height:40px;white-space:nowrap}
+ .feed-slot{grid-area:feed;min-width:0}
+ .onboarding{padding:14px 16px;margin:0 0 12px}
+ .onboard-heading{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap}
+ .onboard-heading h2{font-size:16px}.onboard-heading p{font-size:14px}
+ .onboarding>.actions,.onboarding>button{margin:8px 0 0}
+ .device-list{container-type:inline-size}
+ .device-list .device-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 12px}
+ .device-overview{min-width:0}.device-overview .notice{color:var(--danger)}
+ .device-more{grid-column:1/-1;border-top:1px solid var(--edge);padding-top:6px}
+ .device-more .rowbtn{margin-top:6px}
+ .device-list .rowbtn :is(button,.button){min-height:34px;padding:5px 10px;font-size:13px}
+ @container(max-width:34rem){.device-list .device-row{grid-template-columns:1fr}.quick-actions{justify-self:start}}
+ @media(max-width:780px){.device-list .rowbtn :is(button,.button){min-height:44px}}
+ @container (max-width:49rem){
+  .device-bar{grid-template:"identity add" auto "feed feed" auto / 1fr auto;gap:8px}
+  .device-bar:not(:has(.feed-slot)){grid-template:"identity" auto / 1fr}
+ }
+ @media(max-width:780px){.identity,.add-device{min-height:44px}}
+</style>
