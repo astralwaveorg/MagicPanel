@@ -20,4 +20,4 @@ for phase in baseline candidate restored; do
 done
 if ! cmp -s "$stage/baseline.json" "$stage/restored.json"; then echo '恢复演练未能重现原订阅，停止部署。' >&2; exit 1; fi
 if ! cmp -s "$stage/baseline.json" "$stage/candidate.json"; then echo '候选程序改变了已发出的订阅响应，停止部署。' >&2; exit 1; fi
-echo '原程序、候选程序及恢复后的订阅和资源一致。'
+echo '完整配置、设备旧地址和资源一致；每种节点清单均符合对应版本的筛选条件。'

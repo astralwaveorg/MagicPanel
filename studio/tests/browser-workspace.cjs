@@ -174,8 +174,19 @@ try{
  await nav('订阅地址');await p.getByRole('button',{name:'复制订阅地址'}).waitFor()
  await fits('quick claim direct')
  assert(await p.getByText('纯直连').first().isVisible());await shot('quick-claim')
+ // In this isolated browser workspace, give the synthetic node a fresh probe receipt.
+ const probeReceipt=require('node:child_process').spawnSync(process.env.STUDIO_TEST_PYTHON||'python3',['-c',`from studio import store as s,node_health as nh
+import time
+with s.tx(True) as c:
+ for k in nh.inventory(s.workspace(c)[1]): c.execute("INSERT OR REPLACE INTO node_checks VALUES (?,?,?,1)",(k,int(time.time()),"ok"))
+`],{encoding:'utf8'});assert.equal(probeReceipt.status,0,probeReceipt.stderr)
  // An OpenClash provider must contain only the published nodes, even under a direct policy.
- await nav('设备管理');await p.getByRole('link',{name:'路由器节点订阅'}).click()
+ await nav('设备管理')
+ await p.getByLabel('节点格式').selectOption('shadowrocket');await p.getByRole('button',{name:'复制纯节点地址'}).click()
+ await p.getByRole('status').filter({hasText:'已复制 Shadowrocket 的纯节点地址'}).waitFor()
+ const rocket=await p.request.get(await p.evaluate(()=>navigator.clipboard.readText()));assert.equal(rocket.status(),200)
+ assert.match(Buffer.from(await rocket.text(),'base64').toString(),/^(ss|trojan|vless|hysteria2):\/\//)
+ await p.getByRole('link',{name:'路由器节点订阅'}).click()
  await p.getByRole('status').filter({hasText:'仅提供 proxies'}).waitFor()
  assert.equal(await p.getByLabel('客户端',{exact:true}).inputValue(),'openclash')
  assert.equal(await p.getByRole('button',{name:'查看这份配置的生效规则'}).count(),0)
@@ -185,7 +196,7 @@ try{
  assert.equal(providerUrl.searchParams.get('list'),'true');assert.equal(providerUrl.searchParams.get('platform'),'openwrt')
  const provider=await p.request.get(providerAddress);assert.equal(provider.status(),200)
  const parse=require('js-yaml').load,body=parse(await provider.text());assert.deepEqual(Object.keys(body),['proxies'])
- providerUrl.searchParams.delete('list')
+ assert.equal(providerUrl.searchParams.get('checked'),'true');providerUrl.searchParams.delete('checked');providerUrl.searchParams.delete('list')
  const full=await p.request.get(providerUrl.toString());assert.equal(full.status(),200)
  const cfg=parse(await full.text());assert.deepEqual(body.proxies,cfg.proxies);assert(body.proxies.length>0&&cfg.rules.length>0)
  // A derived platform can be inspected but not edited, including after a reload.

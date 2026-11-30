@@ -3,6 +3,7 @@
  import {clients,install} from './clients'
  import {appFor,type Target} from './target'
  import Icon from './Icon.svelte'
+ import NodeFeeds from './NodeFeeds.svelte'
  let {workspace,go,notify,refresh,navigate,openTarget}:{workspace:State,go:(a:string,id?:string)=>Promise<void>,notify:(v:string)=>void,refresh:()=>Promise<void>,navigate:(page:string,t?:Partial<Target>)=>void,openTarget:(t:Target)=>void}=$props()
  let plan=$state<any>(null),error=$state(''),busy=$state(false),wizard=$state(false)
  let name=$state(''),url=$state(''),mode=$state<Intent['mode']>('proxy'),advanced=$state(false),interval=$state('21600'),managed=$state('yes')
@@ -98,12 +99,13 @@
  {/if}
 </section>
 {/if}
-<p class="intro"><a href="#subscription?use=router-nodes">路由器节点订阅</a> · 适合使用自有模板的 OpenClash，无需登记设备。</p>
+<NodeFeeds release={workspace.live?.id} {notify}/>
 {#if workspace.devices.length}
 <div class="sectionhead"><h2>我的设备</h2><div class="actions"><button onclick={()=>go('device-new')}>添加设备</button></div></div>
 <div class="list">{#each workspace.devices as d}
  {@const ready=d.readiness||{state:'missing',claimable:false,reason:'这台设备还没有发布产物。'}}
  <article><div><b>{d.name}</b>
+  {#if d.scope==='type'}<small>同类设备共用{d.legacy_links?' · 兼容 '+d.legacy_links+' 个旧地址':''} · 回执仅代表提交回执的客户端</small>{/if}
   <small>{(d.profile||'').replace('platform-','')} · {appFor(d.engine)}{d.app?' · '+d.app:''} · {workspace.networks[d.network||'default']?.name||'默认线路'}{d.enabled?'':' · 已停用'}</small>
   <small>{stages[d.stage||'draft']||'未知'}{d.stage!=='confirmed'&&d.stage!=='observed'?' · 客户端是否已应用：未知':''}{d.downloaded_at?' · 上次拉取 '+new Date(d.downloaded_at*1000).toLocaleString():''}{d.confirmed_at?' · 确认 '+new Date(d.confirmed_at*1000).toLocaleString():''}</small>
   {#if d.stale_confirmation}<small>上次确认的是发布 #{d.confirm_release}，当前内容版本 #{d.content_release} 仍未知。</small>{/if}

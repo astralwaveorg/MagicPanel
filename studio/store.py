@@ -90,6 +90,8 @@ def init():
             c.execute("INSERT INTO schema_steps VALUES(1)")
         from . import journal
         journal.initialize(c)
+        from . import device_types
+        device_types.initialize(c)
     with sqlite3.connect(DB) as c:
         c.execute("PRAGMA journal_mode=WAL")
     DB.chmod(0o600)
@@ -117,7 +119,8 @@ def workspace(c):
     from .source_index import attach
     attach(c,w)
     from .inventory import reconcile
-    return row[0],reconcile(w)
+    from . import device_types
+    return row[0],device_types.project(c,reconcile(w))
 
 def encode_workspace(w):
     from .inventory import reconcile
@@ -141,6 +144,8 @@ def read_blob(c, key):
     return raw
 
 def new_token(c, did):
+    # Reissuing a shared configuration must retire every legacy credential for it.
+    c.execute("DELETE FROM devices WHERE id IN (SELECT member FROM device_type_members WHERE owner=? AND member!=owner)",(did,))
     token = secrets.token_urlsafe(32)
     c.execute("INSERT INTO devices VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET digest=excluded.digest,token=excluded.token",
               (did,digest(token.encode()),seal(token.encode())))

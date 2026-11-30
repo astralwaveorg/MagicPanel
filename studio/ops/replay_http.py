@@ -2,7 +2,8 @@
 import hashlib,hmac,http.client,json,os,re,shutil,subprocess,sys,time
 from pathlib import Path
 from urllib.parse import urlencode
-from studio import store as s,subscription
+from studio import store as s,subscription,compiler as cc,node_health
+from importlib.util import find_spec
 def demand(test,why):
     if not test:raise RuntimeError(why)
 def run():
@@ -13,6 +14,10 @@ def run():
         subprocess.run([sys.executable,"-m","studio.platform_upgrade"],stdout=sys.stderr,check=True)
     with s.tx(True) as c:
         c.execute('UPDATE automation SET enabled=0')
+        # This disposable copy is offline: failed network probes must not replace the
+        # evidence captured on the real network in the middle of an HTTP comparison.
+        for verb in ("INSERT","UPDATE","DELETE"):
+            c.execute(f"CREATE TRIGGER replay_hold_{verb} BEFORE {verb} ON node_checks BEGIN SELECT RAISE(IGNORE); END")
         # No network egress or host ports; all background writes stay in the disposable copy.
         r=c.execute("SELECT token FROM subscription_key WHERE id=1").fetchone()
         if r:token=s.unseal(r[0]).decode()
@@ -54,8 +59,27 @@ def run():
                         flags={"list":"true","sort":"true","scv":"false"}
                         if e=="mihomo":flags["tfo"]="false"
                         code,meta,content=fetch(path+'&'+urlencode(flags))
-                        demand(code==200 and meta.get('x-studio-release')==str(rid),"config options failed")
-                        options.append([pid,e,hashlib.sha256(content).hexdigest()])
+                        # Normalise the one intended change across versions: eligibility. Prove
+                        # the actual response against an independent projection of the complete
+                        # HTTP artifact, then fingerprint the same flagged nodes across images.
+                        with s.tx() as c:
+                            eligible_only=node_health.strict(c) and find_spec("studio.node_lists") is not None
+                            ev=node_health.evidence(c)
+                        _,params,_=subscription.options([("template",pid),("type",e),("network",n),*flags.items()],cat)
+                        snapshot=subscription.render(b,"",rid,params,2)
+                        expected=snapshot
+                        remaining=cc.load(b).get("proxies",[])
+                        if eligible_only:
+                            approved={x["name"] for x in remaining if not x.get("dialer-proxy") and
+                                      node_health.status(node_health.key(x),ev,time.time())[0]=="ok"}
+                            remaining=[x for x in cc.load(snapshot)["proxies"] if x["name"] in approved]
+                            expected=cc.dump({"proxies":remaining}).encode()
+                        if not remaining and eligible_only:
+                            demand(code==503,"an empty checked provider was served")
+                        else:
+                            demand(code==200 and meta.get("x-studio-release")==str(rid) and content==expected,
+                                   "node-list members, settings, bytes or status changed unexpectedly")
+                        options.append([pid,e,hashlib.sha256(snapshot).hexdigest()])
         demand(probe is not None,"no issued configurations")
         code,_,b=fetch(probe[0],headers={"If-None-Match":probe[1]});demand(code==304 and not b,"conditional request failed")
         assets=[]

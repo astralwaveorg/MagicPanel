@@ -25,8 +25,8 @@ export function subscriptionAddress(engine:string, opts:AddressOptions){
  const q=new URLSearchParams({platform,type:engine,network})
  if(template!=='platform-'+platform)q.set('template',template)
  if(name.trim())q.set('name',name.trim())
- if(!isTextConfig(engine)){
-  if(opts.nodes)q.set('list','true')
+ if(opts.nodes){q.set('list','true');q.set('checked','true');if(opts.sorted)q.set('sort','true')}
+ else if(!isTextConfig(engine)){
   if(opts.sorted)q.set('sort','true')
   if(opts.scv!=='inherit')q.set('scv',opts.scv)
   if(opts.tfo!=='inherit'&&engine==='mihomo')q.set('tfo',opts.tfo)

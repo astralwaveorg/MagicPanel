@@ -1,6 +1,6 @@
 export type Profile={name:string,platform:string,policy:string,adapters:Record<string,string>,native_rules?:Record<string,string[]>}
 export type Network={name:string,rules:{first?:string[],omit?:string[],targets?:Record<string,string>},groups:Record<string,{prefer:string[],type:string}>}
-export type Device={id:string,name:string,template:string,profile:string,network?:string,engine:string,app?:string,enabled:boolean,format?:string,
+export type Device={scope?:string,legacy_links?:number,id:string,name:string,template:string,profile:string,network?:string,engine:string,app?:string,enabled:boolean,format?:string,
  stage?:string,published_release?:number,content_release?:number|null,format_matches?:boolean,published_format?:string,
  stale_confirmation?:boolean,downloaded_at?:number,download_release?:number,download_count?:number,
  confirmed_at?:number,confirm_release?:number,reported_at?:number,samples?:number,

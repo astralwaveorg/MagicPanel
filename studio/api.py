@@ -227,13 +227,17 @@ def link(did:str,user=Depends(actor)):
 def feed_entry(c,token,release=None):
     d=c.execute("SELECT id FROM devices WHERE digest=?",(s.digest(token.encode()),)).fetchone()
     if not d:raise HTTPException(404)
-    did=d[0]
+    member=d[0]
+    alias=c.execute("SELECT owner FROM device_type_members WHERE member=?",(member,)).fetchone()
+    did=alias[0] if alias else member
     device=s.workspace(c)[1]["devices"].get(did,{})
     if not device.get("enabled"):raise HTTPException(404)
     if release is None: row=c.execute("SELECT r.id,r.manifest FROM releases r JOIN live l ON l.release=r.id").fetchone()
     else:row=c.execute("SELECT id,manifest FROM releases WHERE id=?",(release,)).fetchone()
     if not row:raise HTTPException(404)
-    f=json.loads(s.unseal(row[1])).get(did)
+    manifest=json.loads(s.unseal(row[1]))
+    # Historical resource authorization must use the original endpoint when present.
+    f=manifest.get(member if release is not None and member in manifest else did)
     if not f:raise HTTPException(404)
     from .device import format_of
     wanted=format_of(device.get("engine",""))
@@ -361,6 +365,19 @@ def subscription_info(user=Depends(actor)):
                 "intent":{"mode":published["mode"],"mode_name":MODES[published["mode"]],"asked":bool(intent.get("asked"))},
                 "draftIntent":{"mode":intent["mode"],"mode_name":MODES[intent["mode"]],"asked":bool(intent.get("asked"))},
                 "live":{"id":c.execute("SELECT release FROM live").fetchone()[0]}}
+@app.get("/api/subscription/nodes")
+def checked_list_info(req:Request,user=Depends(actor)):
+    from . import node_lists
+    with s.tx() as c:
+        row=c.execute("SELECT token FROM subscription_key WHERE id=1").fetchone()
+        if not row:raise HTTPException(404)
+        _,cat=subs.catalog(c,s.unseal(row[0]).decode())
+        _,opts,_=subs.options([*req.query_params.multi_items(),("list","true"),("checked","true")],cat)
+        from urllib.parse import urlencode
+        meta=node_lists.build(c,cat,opts)[1]
+        args=urlencode(dict(template=opts["_profile"],type=opts["_engine"],network=opts.get("network","default"),list="true",checked="true"))
+        return {**meta,"url":request_origin.get()+"/sub/"+s.unseal(row[0]).decode()+"?"+args if meta["count"] else ""}
+
 @app.post("/api/subscription/rotate")
 def subscription_rotate(user=Depends(actor)):
     with s.tx(True) as c:
@@ -370,9 +387,18 @@ def subscription_rotate(user=Depends(actor)):
 def subscription_config(token:str,req:Request):
     with s.tx() as c:
         rid,cat=subs.catalog(c,token)
+        from . import node_health
         entry,opts,name=subs.options(req.query_params.multi_items(),cat)
         root=request_origin.get()+"/sub/"+token
         conf=entry.get("format")=="conf"
+        if opts.get("checked") or (opts.get("list") and node_health.strict(c)):
+            from . import node_lists
+            raw,meta=node_lists.build(c,cat,opts)
+            if not meta["count"]:raise HTTPException(503,"暂时没有通过检测且可供此引擎使用的节点",headers={"Cache-Control":"no-store","Retry-After":"300"})
+            resp=raw_response(req,raw,"text/yaml" if meta["format"]=="yaml" else "text/plain")
+            resp.headers.update({"Cache-Control":"private, no-cache","Content-Disposition":subs.disposition(name,"yaml" if meta["format"]=="yaml" else "txt"),
+                "X-Studio-Release":str(rid),"X-Studio-Content-Release":str(rid),"X-Studio-Nodes":str(meta["count"])})
+            return resp
         if conf:
             data=s.read_blob(c,entry["config"])
             from .apple import MARK

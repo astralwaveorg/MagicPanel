@@ -82,7 +82,7 @@ export async function act(action:string,id:string,c:Ctx){
  if(action==='yaml'){const r=await api('templates/'+target+'/yaml?network='+network);open({title:'候选配置',desc:'预览包含节点凭据。正式订阅会引用本次发布的规则集。',fields:[f('yaml','YAML',r.yaml,'area')],action:'完成',run:()=>{}})}
  if(action==='device-new'||action==='device-edit'){
   const dev=id?s.devices.find(x=>x.id===id):undefined
-  open({title:dev?'设备设置':'添加设备',desc:'登记后可单独撤销这台设备的地址。OpenClash 使用自己的模板时，请返回设备管理选择「路由器节点订阅」。',fields:[f('name','设备别名',dev?.name||''),sel('profile','平台',entries(s.profiles).map(([k,v])=>[k,v.name] as Option),dev?.profile||profile)],action:'下一步',run:v=>{
+  open({title:dev?'设备设置':'添加设备',desc:dev?.scope==='type'?'此处的设置适用于使用这份配置的所有设备。':'默认按平台和引擎共用，例如 iOS-Stash。需要单独设置、停用或记录回执时，再填写设备别名。',fields:[sel('profile','平台',entries(s.profiles).map(([k,v])=>[k,v.name] as Option),dev?.profile||profile),...(dev?.scope==='type'?[]:[f('name','设备别名（选填）',dev?.name||'')])],action:'下一步',run:v=>{
    const chosen=v.profile,platform=s.profiles[chosen].platform
    const appOpts=clients.filter(c=>c.os.includes(platform)).map(c=>[c.id,c.name+'（'+c.engine+'）'] as Option)
    const defaultApp=(dev?.app&&appOpts.some(o=>o[0]===dev.app)?dev.app:appOpts.find(o=>clients.find(c=>c.id===o[0])?.engine===dev?.engine)?.[0])||appOpts[0]?.[0]||''
@@ -94,7 +94,7 @@ export async function act(action:string,id:string,c:Ctx){
     const pf=s.profiles[chosen],chosenClient=clients.find(c=>c.id===a.app)
     if(!chosenClient)throw Error('请选择这台设备实际使用的客户端')
     const engine=chosenClient.engine
-    const data:any={id:dev?.id,name:v.name,profile:chosen,engine,app:chosenClient.id,network:a.network,enabled:a.enabled==='yes',template:pf.adapters[engine]||pf.adapters.stash||pf.adapters.mihomo||Object.values(pf.adapters)[0]}
+    const data:any={id:dev?.id,name:v.name?.trim(),scope:dev?(dev.scope||'independent'):(v.name?.trim()?'independent':'type'),profile:chosen,engine,app:chosenClient.id,network:a.network,enabled:a.enabled==='yes',template:pf.adapters[engine]||pf.adapters.stash||pf.adapters.mihomo||Object.values(pf.adapters)[0]}
     try{await api('edit',{revision:s.revision,op:'device_save',data});await refresh();notify(dev?'设备已更新':'设备已添加')}
     catch(e){
      if(!String((e as Error).message).includes('重新导入'))throw e

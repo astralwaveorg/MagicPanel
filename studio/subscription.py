@@ -11,7 +11,7 @@ PLATFORMS={"openwrt":"openwrt","linux":"linux","win":"windows","windows":"window
 ENGINES={"surge":"surge","surge6":"surge","surge5":"surge5","shadowrocket":"shadowrocket","mihomo":"mihomo","clash":"mihomo","stash":"stash"}
 CPUS={"arm64","aarch64","amd64","x86_64","x64","armv7","x86"}
 DEFAULT_ENGINE={"windows":"mihomo","macos":"stash","ios":"stash","tvos":"stash","android":"mihomo"}
-FLAGS={"scv","list","sort","tfo"}
+FLAGS={"scv","list","sort","tfo","checked"}
 def issue(c,rotate=False):
     row=c.execute("SELECT token FROM subscription_key WHERE id=1").fetchone()
     if row and not rotate:return s.unseal(row[0]).decode()
@@ -70,9 +70,13 @@ def options(items,cat):
     name=opts.get("name",p["name"])
     if len(name)>80 or not re.fullmatch(r"[\w .()（）-]+",name) or name in (".","..") or not name.strip():raise ValueError("名称仅可包含文字、数字、空格、点、括号、连字符或下划线")
     entry=cat["targets"][tid][network]
+    if opts.get("checked"):
+        if not opts.get("list") or "scv" in opts or "tfo" in opts:raise ValueError("已检测节点清单须使用 list=true，不能改写连接参数")
+        opts.update(_engine=engine,_profile=pid)
+        return entry,opts,name
     if "error" in entry:raise ValueError(entry["error"])
     if entry.get("format")=="conf" and FLAGS.intersection(opts):raise ValueError("此客户端使用完整配置，不接受 YAML 节点参数")
-    opts["_engine"]=engine
+    opts.update(_engine=engine,_profile=pid)
     return entry,opts,name
 def render(raw,root,rid,opts,yaml_revision=1):
     cfg=cc.load(raw);nodes=cfg.get("proxies",[])

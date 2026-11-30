@@ -52,7 +52,9 @@ def summary(c):
     stages=lifecycle(c,w["devices"],manifest,live["id"] if live else None)
     from .intent import readiness
     from .delivery import published_entry
+    legacy_counts=dict(c.execute("SELECT m.owner,count(*) FROM device_type_members m JOIN devices d ON d.id=m.member WHERE m.owner!=m.member GROUP BY m.owner"))
     for item in devices:
+        item["legacy_links"]=legacy_counts.get(item["id"],0)
         item.update(stages.get(item["id"],{}))
         entry=published_entry(c,manifest.get(item["id"]))
         item["readiness"]=readiness(entry,published_intent) if entry else {"state":"missing","reason":"这台设备还没有发布产物。","claimable":False}
@@ -309,6 +311,12 @@ def edit(c,actor,rev,op,p):
             raise ValueError("此平台不能使用该客户端，请选择列表中的格式")
         network=p.get("network") or existing.get("network") or "default"
         if network not in w["networks"]:raise ValueError("线路方案不存在")
+        from .device_types import name as type_name
+        scope=existing.get("scope") or p.get("scope") or "independent"
+        if scope not in ("type","independent"):raise ValueError("未知的设备用途")
+        if scope=="type" and any(k!=did and d.get("scope")=="type" and
+                templates[d["template"]]["platform"]==t["platform"] and d.get("engine")==engine for k,d in devices.items()):
+            raise ValueError("已有这一平台和引擎的配置，请使用设备列表中的地址；需要单独设置时请填写设备别名")
         if did not in devices:
             s.new_token(c,did)
         elif existing.get("engine") and format_of(existing["engine"])!=format_of(engine):
@@ -324,7 +332,7 @@ def edit(c,actor,rev,op,p):
         overrides=valid_overrides(w,overrides)
         app=str(p.get("app") or existing.get("app") or "")[:40]
         if app and not __import__("re").fullmatch(r"[a-z0-9_-]{1,40}",app):raise ValueError("客户端标识无效")
-        devices[did]=dict(name=label(p["name"]),enabled=bool(p.get("enabled",True)),template=tid,profile=profile,
+        devices[did]=dict(name=type_name(t["platform"],engine) if scope=="type" else label(p["name"]),scope=scope,enabled=bool(p.get("enabled",True)),template=tid,profile=profile,
                           engine=engine,app=app,network=network,format=format_of(engine),overrides=overrides,
                           bound_at=existing.get("bound_at") or int(__import__("time").time()))
     elif op=="device_preference":
