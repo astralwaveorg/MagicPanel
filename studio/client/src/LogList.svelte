@@ -27,7 +27,7 @@
  <div class="actions"><button disabled={busy||!!pending} onclick={()=>load()}>刷新记录</button>
  {#if role==='admin'}<button disabled={busy||!!pending||!data?.removable} onclick={()=>{if(data)pending={through:data.through,count:data.removable,live:data.live}}}>清空历史</button>{/if}</div></div>
  {#if pending}<div class="review-block"><p>清空 {pending.count} 条历史{title}？{releases?'保留当前生效记录，已有订阅和规则文件仍可使用。':'清空后无法从面板找回。'}之后新增的记录会保留。</p>
- <div class="actions"><button disabled={busy} onclick={()=>{pending=null;void load()}}>取消</button><button disabled={busy} onclick={clear}>确认清空</button></div></div>{/if}
+ <div class="actions"><button disabled={busy} onclick={()=>{pending=null;void load(data?.page||1,data?.through)}}>取消</button><button disabled={busy} onclick={clear}>确认清空</button></div></div>{/if}
  {#if error}<p class="error" role="alert">{error}</p>{/if}
  {#if data}<div class="list">{#each data.items as r (r.id)}<article><div><b>{releases?'发布 #'+r.id:r.action}</b><small>{new Date(r.at*1000).toLocaleString()} · {r.actor}</small></div>
  {#if releases}{#if r.id===data.live}<span class="tag">生效中</span>{:else if r.unified&&restore&&['admin','publisher'].includes(role)}<button disabled={busy||!!pending} onclick={()=>restore?.(r.id)}>恢复</button>{/if}{/if}</article>{:else}<p class="empty">暂无{title}。</p>{/each}</div>
