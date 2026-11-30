@@ -1,5 +1,7 @@
 # MagicPanel Studio（v2）
 
+当前入口：**配置管理、节点管理、分流策略、规则管理、平台模板、系统维护**。复制地址从「配置管理 → 生成订阅」开始；OpenWrt 平台选择 OpenClash 客户端，输出格式为 Mihomo。详见[新版模型与验收](studio/docs/配置管理改版验收.md)。
+
 MagicPanel Studio 把节点、分流规则和平台模板编译成设备能直接使用的订阅。维护者发布一次，设备沿用原地址更新。Mihomo、Stash、Surge 和 Shadowrocket 各自生成配置；节点链接在内网的自部署 [OmniSub](https://github.com/astralwaveorg/OmniSub) 中转换。
 
 **给设备用：** 管理员打开「订阅地址」，选平台、客户端和线路，复制地址、扫码或直接导入。比如 Android 上的 FlClash 选 Mihomo；Apple TV 上的 Stash 在电视端添加订阅。**临时合并机场或换格式：** 进「订阅转换」，生成可单独刷新和撤销的地址。
@@ -8,7 +10,7 @@ MagicPanel Studio 把节点、分流规则和平台模板编译成设备能直�
 
 ![图 1：正式订阅从工作区发布，临时转换有自己的更新地址，不修改模板或发布记录。](studio/docs/preview/capabilities/subscriptions.png)
 
-## 八个菜单入口
+## 先前版本的八个入口
 
 | 页面 | 能做什么 | 什么会生效 |
 | --- | --- | --- |
@@ -104,7 +106,7 @@ MagicPanel 是个自托管的代理订阅配置服务：把机场订阅、规则
 - 不提供旁路由，不做透明代理。
 - 不做公网 SaaS：设计前提是自托管、数据不出门。
 
-它产出的是**给 Stash / Mihomo / OpenClash 消费的配置**。家庭部署里，路由器上的
+它产出的是**Stash 和 Mihomo 格式的配置**。家庭部署里，路由器上的
 OpenClash 拿这份配置做全屋透明代理与分流——那是消费方，不是本服务的一部分。
 
 ## 多套分流方案

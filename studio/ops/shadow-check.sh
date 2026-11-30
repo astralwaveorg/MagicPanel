@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 host=${STUDIO_NAS:-archon@10.0.1.2}
 stage=$(ssh -o BatchMode=yes "$host" 'umask 077; mktemp -d /opt/magicpanel-v2/.verify.XXXXXXXX')
 mode=${1:-current}
-case "$mode" in current|fresh|engine|benchmark) ;; *) exit 2;; esac
+case "$mode" in current|fresh|engine|benchmark|rebuild) ;; *) exit 2;; esac
 [[ "$stage" =~ ^/opt/magicpanel-v2/\.verify\.[A-Za-z0-9]+$ ]]
 trap 'ssh -o BatchMode=yes "$host" "rm -rf -- $stage"' EXIT
 python3 -c 'import sys,tarfile,pathlib; t=tarfile.open(fileobj=sys.stdout.buffer,mode="w|"); [t.add(f,arcname=str(f)) for f in pathlib.Path("studio").glob("*.py")]; t.add("studio/ops/check_hy2_auth.py",arcname="studio/check_hy2_auth.py"); t.close()' | ssh "$host" "cd $stage && tar xf -"
@@ -66,6 +66,17 @@ if os.getenv("STUDIO_QUALIFY_MODE")=="benchmark":
     metrics=run();print(metrics,flush=True)
     raise SystemExit(0 if max(metrics.values())<=500 else 4)
 with s.tx() as c:rev,w=s.workspace(c);orig=c.execute('SELECT release FROM live').fetchone()[0]
+if os.getenv("STUDIO_QUALIFY_MODE")=="rebuild":
+    from studio.rebuild import run
+    from studio import subscription,node_lists
+    with s.tx(True) as c:
+        result=run(c,rev);print("clean",result,flush=True)
+        if result.get("provider_nodes") and result["outputs"]!=result["claimable"]:raise SystemExit("存在不可领取的客户端产物")
+        _,cat=subscription.catalog(c,subscription.issue(c))
+        for plat,fmt in (("openwrt","mihomo"),("openwrt","clash-classic"),("ios","stash"),("ios","surge"),("ios","surge5"),("ios","shadowrocket")):
+            _,opts,_=subscription.options([("platform",plat),("type",fmt),("list","true"),("checked","true")],cat)
+            _,facts=node_lists.build(c,cat,opts);print("node-feed",fmt,facts["count"],flush=True)
+    raise SystemExit(0)
 for p in w["profiles"].values():
     engines=rule_view.engines(p["platform"])
     if not engines:continue

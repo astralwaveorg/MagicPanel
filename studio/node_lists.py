@@ -57,6 +57,20 @@ def rocket_uri(n):
     return f'{typ}://{auth}@{host}:{n["port"]}'+("?"+urlencode(query) if query else "")+"#"+quote(n["name"],safe="")
 
 
+def classic(n):
+    # A conservative provider for clients using the original Clash core. Never discard a
+    # transport option just to make a newer protocol look valid on an older client.
+    common={"name","type","server","port","udp"}
+    extra={"ss":{"cipher","password"},"trojan":{"password","sni","skip-cert-verify"},
+           "socks5":{"username","password","tls","skip-cert-verify"},
+           "http":{"username","password","tls","skip-cert-verify"},
+           "vmess":{"uuid","alterId","cipher","tls","servername","skip-cert-verify","network","ws-opts"}}
+    typ=n["type"]
+    if typ not in extra or set(n)-common-extra[typ]:return False
+    if typ=="ss" and n.get("cipher") not in ("aes-128-gcm","aes-256-gcm","chacha20-ietf-poly1305"):return False
+    if typ=="vmess" and (n.get("network","tcp") not in ("tcp","ws") or set(n.get("ws-opts") or {})-{"path","headers"}):return False
+    return True
+
 def build(c,cat,opts):
     engine=opts["_engine"];p=cat.get("deliveryProfiles",cat["profiles"])[opts["_profile"]]
     native=engine in apple.KINDS
@@ -72,6 +86,7 @@ def build(c,cat,opts):
                 unverified+=1;continue
             # A provider cannot resolve references to groups in the original complete profile.
             if row.get("dialer-proxy") or row["name"] in hidden:raise ValueError()
+            if opts.get("_classic") and not classic(row):raise ValueError()
             if engine=="shadowrocket":
                 value=rocket_uri(read_node(row,"mihomo"))
                 if not value:raise ValueError()

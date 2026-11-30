@@ -2,7 +2,7 @@
 <body><header><img src="/favicon.svg" width="32" height="32" alt=""><strong>OmniSub</strong><span class="badge">公共实例</span></header>
 <main><h1>订阅转换</h1><p class="lead">把订阅和节点合并成一个地址，在客户端里添加一次即可更新。</p>
 <div class="columns"><form aria-label="订阅转换"><label for="sources">订阅或节点</label><textarea id="sources" rows="6" required spellcheck="false" autocomplete="off" maxlength="4200" placeholder="每行一个 HTTPS 订阅地址或节点链接，也可以粘贴 proxies YAML。"></textarea>
-<div class="fields"><div><label for="target">客户端格式</label><select id="target"><option value="clash">Mihomo / OpenClash</option><option value="stash">Stash</option><option value="surge">Surge 6</option><option value="surge5">Surge 5</option><option value="shadowrocket">Shadowrocket 节点订阅</option></select></div>
+<div class="fields"><div><label for="target">客户端格式</label><select id="target"><option value="clash">Mihomo</option><option value="stash">Stash</option><option value="surge">Surge 6</option><option value="surge5">Surge 5</option><option value="shadowrocket">Shadowrocket 节点订阅</option></select></div>
 <div id="content"><label for="format">配置内容</label><select id="format"><option value="full">完整配置</option><option value="list">仅节点列表</option></select></div></div>
 <button id="generate" class="primary">生成更新地址</button><p id="error" role="alert"></p></form>
 <section id="result" aria-labelledby="result-title" aria-live="polite"><span class="kicker">转换结果</span><h2 id="result-title">客户端更新地址</h2><p id="status">生成后，把这里的地址添加到客户端的远程订阅中。</p><div id="actions" hidden><label for="link">更新地址</label><input id="link" readonly spellcheck="false"><div class="buttons"><button type="button" id="copy">复制地址</button><a id="download" download>下载配置</a></div></div></section></div>

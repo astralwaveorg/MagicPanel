@@ -2,7 +2,7 @@
 
 独立 Compose 栈，供匿名用户把公开 HTTPS 订阅或节点转换成客户端更新地址。所有目标均由固定摘要的 [OmniSub 镜像](https://github.com/astralwaveorg/OmniSub/releases/tag/v1.12.1)生成。它不连接 MagicPanel 的账号、数据库或 NAS 转换器。
 
-上游[快速开始](https://github.com/Aethersailor/SubConverter-Extended/wiki/Getting-Started)通过 `/sub` 转换，`/version` 查看版本，`/inspect` 诊断已有请求。公共首页是单独的转换表单，提供 Mihomo / OpenClash、Stash、Surge 5/6 和 Shadowrocket。Shadowrocket 返回节点订阅。完整配置使用随栈提供的手动选择组，未命中规则时走该组。不会套用 MagicPanel 的运营商规则。
+上游[快速开始](https://github.com/Aethersailor/SubConverter-Extended/wiki/Getting-Started)通过 `/sub` 转换，`/version` 查看版本，`/inspect` 诊断已有请求。公共首页是单独的转换表单，提供 Mihomo、Stash、Surge 5/6 和 Shadowrocket。Shadowrocket 返回节点订阅。完整配置使用随栈提供的手动选择组，未命中规则时走该组。不会套用 MagicPanel 的运营商规则。
 
 ## 安装
 

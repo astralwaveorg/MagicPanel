@@ -65,16 +65,17 @@ def summary(c):
                         nodes=len(t["base"].get("proxies",[])),groups=[g["name"] for g in t["base"].get("proxy-groups",[])]) for k,t in w["templates"].items()],
         devices=devices,
         rule_state=w.get("rule_state",{}),rules=w["rules"],resources=[{"name":k,"format":r["format"],"behavior":r["behavior"],"kind":r.get("kind","inline"),"repo_sha":r.get("repo_sha"),"managed":bool(r.get("managed")),"remote":bool(r.get("url")),"maintenance":r.get("maintenance") or ("studio" if r.get("managed") else "manual"),"checked":checks[("resource",k)]["at"] if ("resource",k) in checks else None,"issue":checks[("resource",k)]["error"] if ("resource",k) in checks else ""} for k in displayed(c,"resources",w["resources"]) for r in [w["resources"][k]]],
-        sources=[{"id":k,"pending":k in pending,**{x:v.get(x) for x in ("name","managed","snapshot_count","interval","template","group","scope")},"maintenance":v.get("maintenance") or ("studio" if v.get("managed") else "manual"),"checked":checks[("source",k)]["at"] if ("source",k) in checks else None,"issue":checks[("source",k)]["error"] if ("source",k) in checks else ""} for k in displayed(c,"sources",w["sources"]) for v in [w["sources"][k]]],
+        sources=[{"id":k,"pending":k in pending,**{x:v.get(x) for x in ("name","managed","snapshot_count","interval","template","group","scope","udp","filter","incompatible")},"maintenance":v.get("maintenance") or ("studio" if v.get("managed") else "manual"),"checked":checks[("source",k)]["at"] if ("source",k) in checks else None,"issue":checks[("source",k)]["error"] if ("source",k) in checks else ""} for k in displayed(c,"sources",w["sources"]) for v in [w["sources"][k]]],
         releases=[dict(r) for r in c.execute(RELEASE_ROWS+" ORDER BY r.id DESC")],
         auto=dict(c.execute("SELECT enabled,error FROM automation").fetchone()),
         publishedProfiles=published_profiles,liveIntent=published_intent)
 
 def template_detail(t,w=None,tid=None):
     owned=inventory.owners(w,tid) if w else {}
+    from .pool import group_role
     # Node credentials are deliberately separate from frequently edited target settings.
     return dict(name=t["name"],engine=t["engine"],platform=t["platform"],order=t["order"],resolved_rules=t.get("resolved_rules",{}),
-                groups=t["base"].get("proxy-groups",[]),nodes=[{"name":n["name"],"type":n["type"],**t.get("identity",{}).get("node",{}).get(n["name"],{}),"source":owned.get(n["name"],("",""))[1]} for n in t["base"].get("proxies",[])],
+                group_roles={g["name"]:group_role(t,g) for g in t["base"].get("proxy-groups",[])},node_groups=t.get("node_groups",{}),shared_groups=list((w or {}).get("pool_groups",{}).get(t["policy"],{})),groups=t["base"].get("proxy-groups",[]),nodes=[{"name":n["name"],"type":n["type"],**t.get("identity",{}).get("node",{}).get(n["name"],{}),"source":owned.get(n["name"],("",""))[1]} for n in t["base"].get("proxies",[])],
                 settings={k:v for k,v in t["base"].items() if k not in ("proxy-groups","proxies","proxy-providers","rule-providers","rules")})
 
 def edit(c,actor,rev,op,p):
@@ -91,6 +92,18 @@ def edit(c,actor,rev,op,p):
             if not isinstance(rows,dict) or not isinstance(rows.get("proxies"),list) or len(rows["proxies"])!=1:raise ValueError("请提供仅含一个节点的 proxies 列表")
             p={**p,"node":rows["proxies"][0]}
         from .routing import effective
+        if p.get("scope")=="adopt":
+            from .pool import adopt_manual
+            adopt_manual(w,p["template"],p["id"]);p={**p,"scope":"pool"}
+        orig,meta=inventory.node_row(w,p["template"],p["id"])
+        manual=w.get("manual_pool",{});mid=meta.get("manual_id")
+        if meta.get("pool") and (p["action"] in ("replace","remove","rename") or p["action"]=="toggle" and p.get("scope")=="pool"):
+            if p.get("scope")!="pool":raise ValueError("请从共享池维护该手动节点")
+            if mid not in manual:raise ValueError("找不到共享池原始记录")
+            if p["action"]=="replace":manual[mid]["node"]=copy.deepcopy(p["node"])
+            elif p["action"]=="rename":manual[mid]["node"]["name"]=p["name"]
+            elif p["action"]=="remove":del manual[mid]
+            else:manual[mid]["disabled"]=not p["enabled"]
         for target,node_id in inventory.manual_targets(w,p["template"],p["id"],p.get("scope","target")):
             local={**p,"id":node_id}
             if local["action"]=="replace":
@@ -122,9 +135,30 @@ def edit(c,actor,rev,op,p):
     elif op=="profile_copy":
         from .platforms import duplicate
         duplicate(w,p["from"],label(p["name"]),uid("platform-"))
+    elif op=="node_group_save":
+        from .pool import group_save
+        group_save(w,p)
+    elif op=="pool_nodes":
+        from .pool import add_manual
+        add_manual(w,p["nodes"])
     elif op in ("group_save","group_remove"):
         from . import group_edit
-        group_edit.change(w,p,delete=op=="group_remove")
+        if op=="group_save" and p.get("original") in t.get("node_groups",{}):raise ValueError("请在节点分组中编辑动态组")
+        shared=w.get("pool_groups",{}).get(t["policy"],{})
+        scope="policy" if op=="group_remove" and p["name"] in shared else p.get("scope","target")
+        group_edit.change(w,{**p,"scope":scope},delete=op=="group_remove")
+        for tmp in templates.values():
+            if tmp is not t and not (scope=="policy" and tmp["policy"]==t["policy"]):continue
+            marked=tmp.get("policy_groups",[])
+            if p.get("original") in marked:marked.remove(p["original"])
+            if op=="group_save" and (not p.get("original") or p.get("role")=="policy"):
+                if p["name"] not in marked:marked.append(p["name"])
+                tmp["policy_groups"]=marked
+            elif op=="group_remove" and p["name"] in marked:marked.remove(p["name"])
+        if op=="group_remove":
+            for tmp in templates.values():
+                if tmp is t or scope=="policy" and tmp["policy"]==t["policy"]:tmp.get("node_groups",{}).pop(p["name"],None)
+            shared.pop(p["name"],None)
     elif op=="template_edit":
         t["name"]=label(p["name"])
         groups=p["groups"]; settings=p["settings"]
@@ -182,18 +216,32 @@ def edit(c,actor,rev,op,p):
             intent.save(w,{"mode":p["mode"]})
         sid=p.get("id") or uid("s")
         existing=w["sources"].get(sid,{})
-        scope=p.get("scope",existing.get("scope","target"))
-        if scope not in ("target","policy"):raise ValueError("来源作用范围无效")
-        if existing.get("owned") and (existing.get("template")!=p["template"] or existing.get("group")!=p["group"] or existing.get("scope","target")!=scope):raise ValueError("已有托管节点时请新建绑定或保持原组")
-        tmpl=templates[p["template"]]
-        if p["group"] not in [g["name"] for g in tmpl["base"]["proxy-groups"]]:raise ValueError("分组不存在")
-        if scope=="policy" and any(p["group"] not in {g["name"] for g in v["base"]["proxy-groups"]} for v in templates.values() if v["policy"]==tmpl["policy"]):raise ValueError("部分客户端适配没有此策略组")
+        scope=p.get("scope",existing.get("scope","target") if p.get("group") else "pool")
+        tid,group=p.get("template"),p.get("group")
+        adopting=False
+        if scope=="pool":
+            if existing.get("template") and existing.get("group") and existing.get("scope")!="pool":
+                from .source_nodes import share_existing
+                share_existing(w,existing);adopting=True
+            tid=group=None
+        else:
+            if scope not in ("target","policy"):raise ValueError("来源作用范围无效")
+            if existing.get("owned") and (existing.get("template")!=tid or existing.get("group")!=group or existing.get("scope","target")!=scope):raise ValueError("已有托管节点时请新建绑定或保持原组")
+            tmpl=templates[tid]
+            if group not in [g["name"] for g in tmpl["base"]["proxy-groups"]]:raise ValueError("分组不存在")
+            if scope=="policy" and any(group not in {g["name"] for g in v["base"]["proxy-groups"]} for v in templates.values() if v["policy"]==tmpl["policy"]):raise ValueError("部分客户端适配没有此策略组")
+        udp=p.get("udp",existing.get("udp","inherit"))
+        if udp not in ("inherit","on","off"):raise ValueError("UDP 选项无效")
+        pattern=p.get("filter",existing.get("filter",""))
+        if not isinstance(pattern,str) or len(pattern)>2048:raise ValueError("节点名筛选过长")
+        from .source_nodes import accepts
+        accepts({**existing,"filter":pattern})
         url=p.get("url") or existing.get("url","")
         if not url.startswith("https://"):raise ValueError("需要 HTTPS 订阅地址")
-        schedule=sid not in w["sources"] or url!=existing.get("url")
-        maint=p.get("maintenance") or existing.get("maintenance") or ("studio" if p.get("managed") else "manual")
+        schedule=adopting or sid not in w["sources"] or url!=existing.get("url") or scope!=existing.get("scope","target") or udp!=existing.get("udp","inherit") or pattern!=existing.get("filter","")
+        maint=p.get("maintenance") or existing.get("maintenance") or ("studio" if p.get("managed",True) else "manual")
         if maint not in ("studio","manual","external"):raise ValueError("维护方式无效")
-        existing.update(name=label(p["name"]),scope=scope,url=url,template=p["template"],group=p["group"],
+        existing.update(name=label(p["name"]),scope=scope,url=url,template=tid,group=group,udp=udp,filter=pattern,
                         maintenance=maint,managed=maint=="studio",
                         interval=max(300,min(604800,int(p.get("interval",21600)))))
         w["sources"][sid]=existing
@@ -386,7 +434,20 @@ def edit(c,actor,rev,op,p):
         src=w["sources"].get(p["id"])
         if not src:raise ValueError("来源不存在")
         # Keep its last nodes as independent records and preserve all references.
-        del w["sources"][p["id"]]
+        sid=p["id"]
+        if src.get("scope")=="pool":
+            # A detached provider becomes a real manual source, including for future platforms.
+            from . import dialects
+            linked={}
+            for tid,tpl in templates.items():
+                owned=set(src.get("owned_templates",{}).get(tid,src.get("owned",[])))
+                for node in tpl["base"].get("proxies",[]):
+                    if node["name"] not in owned:continue
+                    meta=tpl["identity"]["node"][node["name"]]
+                    mid=linked.setdefault(node["name"],uid("m"))
+                    w.setdefault("manual_pool",{}).setdefault(mid,{"node":dialects.normalize(copy.deepcopy(node),"mihomo"),"disabled":bool(meta.get("disabled"))})
+                    meta.update(manual_id=mid,pool=True)
+        del w["sources"][sid]
         c.execute("DELETE FROM checks WHERE kind='source' AND key=?",(p["id"],))
         c.execute("DELETE FROM source_refresh_queue WHERE id=?",(p["id"],))
     elif op=="resource_remove":
@@ -410,6 +471,9 @@ def edit(c,actor,rev,op,p):
             if entry:entry["url"]="studio:"+key
         oldres.update(blob=key,kind="inline",url="",managed=False)
     else: raise ValueError("未知操作")
+    from .pool import sync_groups,hydrate
+    for new_id in templates.keys()-previous["templates"].keys():hydrate(w,new_id)
+    sync_groups(w)
     inventory.reconcile(w,previous)
     if op=="policy_nodes":
         shared={}

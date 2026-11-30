@@ -29,7 +29,13 @@ def raw_duplicates(w, tid):
 
 def networks_of(w, tid):
     t=w["templates"][tid]
-    return {net:effective(w,t,net) for net in w["networks"]}
+    from .routing import overlay
+    plans={net:effective(w,t,net) for net in w["networks"]}
+    for did,dev in w.get("devices",{}).items():
+        if dev.get("template")!=tid:continue
+        for net,override in dev.get("overrides",{}).items():
+            if net in w["networks"]:plans["配置 "+did+" / "+net]=overlay(w,plans[net],override)
+    return plans
 
 
 def report(w, tid):
@@ -38,6 +44,8 @@ def report(w, tid):
     rows=[]
     for item in raw_duplicates(w,tid):
         nets_ok=True;detail=[]
+        if t["order"].count(item["id"])>1:
+            nets_ok=False;detail.append("多处引用同一条目标识，不能按标识清理单个位置")
         for net,cfg in nets.items():
             lines=_lines(w,cfg);active=active_rules(cfg["order"],w)
             if item["id"] not in active:

@@ -2,6 +2,7 @@
  import {api,type State,type Intent} from './net'
  import {clients,install} from './clients'
  import {appFor,type Target} from './target'
+ import SavedConfigs from './SavedConfigs.svelte'
  import NodeFeeds from './NodeFeeds.svelte'
  let {workspace,go,notify,refresh,navigate,openTarget}:{workspace:State,go:(a:string,id?:string)=>Promise<void>,notify:(v:string)=>void,refresh:()=>Promise<void>,navigate:(page:string,t?:Partial<Target>)=>void,openTarget:(t:Target)=>void}=$props()
  let plan=$state<any>(null),error=$state(''),busy=$state(false),wizard=$state(false)
@@ -20,7 +21,7 @@
  function primary():{label:string,action:string,why:string}{
   if(pending)return {label:'正在检查来源…',action:'',why:'首次抓取正在后台进行。失败时保留上次可用的快照和表单内容。'}
   if(!workspace.devices.length&&!hasSource&&!hasNodes)return {label:'接入第一个来源',action:'onboard',why:workspace.intent.mode==='direct'?'你选择了纯直连，也可以不接来源直接领取。':'先粘贴一个节点来源，Studio 会编译出可导入的配置。'}
-  if(!workspace.devices.length)return {label:'添加我的第一台设备',action:'device-new',why:hasNodes?'节点已就绪：选平台、应用和线路后生成独立地址。':'还没有可用节点。可以继续使用纯直连，或检查来源报错。'}
+  if(!workspace.devices.length)return {label:'生成默认订阅',action:'claim',why:hasNodes?'选平台和客户端即可复制地址。需要不同线路或输出选项时，可另存为个性配置。':'还没有可用节点。可以继续使用纯直连，或检查来源报错。'}
   return {label:'设备已登记',action:'',why:''}
  }
  let head=$derived(primary())
@@ -32,7 +33,7 @@
   if(!wantSource&&mode!=='direct'){error='代理或分流需要先接入来源；只做纯直连可以留空地址';return}
   if(busy)return
   if(wantSource&&!sourceId)sourceId='s'+Array.from(crypto.getRandomValues(new Uint8Array(12)),n=>n.toString(16).padStart(2,'0')).join('')
-  const id=sourceId, data=wantSource?{id,mode,name:name.trim(),url:url.trim(),group:'默认出口',scope:'policy',template:workspace.templates[0]?.id,maintenance:managed==='yes'?'studio':'manual',interval:Number(interval)||21600}:{mode}
+  const id=sourceId, data=wantSource?{id,mode,name:name.trim(),url:url.trim(),scope:'pool',maintenance:managed==='yes'?'studio':'manual',interval:Number(interval)||21600}:{mode}
   busy=true;error=''
   try{
    await api('edit',{revision:await revision(),op:wantSource?'onboard_save':'intent_save',data})
@@ -75,7 +76,7 @@
 </script>
 <div class="device-mast">
  <div class="device-bar">
-  <div class="identity"><h1>设备管理</h1>{#if workspace.live}<span class="version"><i></i>生效 #{workspace.live.id}</span>{/if}</div>
+  <div class="identity"><h1>配置管理</h1>{#if workspace.live}<span class="version"><i></i>生效 #{workspace.live.id}</span>{/if}</div>
   {#if workspace.devices.length}
    <button class="solid add-device" onclick={()=>go('device-new')}>添加设备</button>
    <div class="feed-slot"><NodeFeeds release={workspace.live?.id} {notify}/></div>
@@ -87,12 +88,12 @@
 <section class="panel onboarding">
  <div class="onboard-heading"><div><h2>{head.label}</h2>{#if head.why}<p>{head.why}</p>{/if}</div>
  {#if head.action==='onboard'&&!wizard}<button class="solid" onclick={openSource}>接入第一个来源</button>
- {:else if head.action==='device-new'}<button class="solid" onclick={()=>go('device-new')}>添加设备</button>
+ {:else if head.action==='claim'}<button class="solid" onclick={()=>navigate('subscription')}>生成订阅</button>
  {:else if pending}<span class="tag">正在检查</span>{/if}</div>
  {#if wizard}
  <div class="choice-row"><label>上网偏好<select disabled={busy} aria-label="上网偏好" bind:value={mode}><option value="direct">纯直连（先不经过代理）</option><option value="proxy">默认代理（节点优先，直连兜底）</option><option value="split">按业务分流（会议、视频等单独选出口）</option></select></label>
  <label>来源名称<input disabled={busy} aria-label="来源名称" bind:value={name} placeholder="例如：自用机场"></label></div>
- <label>订阅地址（纯直连可留空）<input disabled={busy} aria-label="订阅地址（HTTPS）" bind:value={url} type="password" autocomplete="off" placeholder="https://…"></label>
+ <label>订阅地址（纯直连可留空）<input disabled={busy} aria-label="订阅地址（HTTPS）" bind:value={url} type="url" autocomplete="off" placeholder="https://…"></label>
  <p class="intro">{mode==='direct'?'纯直连会生成一份只含直连与明确拒绝的配置，发布后即可领取；没有来源也能从这里开始。':mode==='split'?'接入后到「分流策略」填写业务域名；未填业务时先按默认代理处理。':'取得合格节点后，默认出口会指向节点，直连保留为兜底。'}</p>
  <details bind:open={advanced}><summary>维护方式与刷新周期</summary>
   <div class="choice-row"><label>维护方式<select disabled={busy} bind:value={managed}><option value="yes">Studio 托管（推荐，定时刷新）</option><option value="no">手动刷新</option></select></label>
@@ -104,11 +105,12 @@
  {#if !hasSource&&!hasNodes&&!wizard}
  <div class="actions"><button onclick={()=>navigate('subscription')}>获取订阅地址</button><button onclick={()=>navigate('nodes')}>自建节点</button></div>
 
- {:else if hasNodes&&!workspace.devices.length&&!wizard}
- <button onclick={()=>navigate('subscription')}>获取订阅地址</button>
+ {:else if !workspace.devices.length&&!wizard}
+ <button onclick={()=>go('device-new')}>添加独立设备回执</button>
  {/if}
 </section>
 {/if}
+<SavedConfigs {notify}/>
 {#if workspace.devices.length}
 <div class="list device-list" role="region" aria-label="我的设备">{#each workspace.devices as d (d.id)}
  {@const ready=d.readiness||{state:'missing',claimable:false,reason:'这台设备还没有发布产物。'}}

@@ -1,9 +1,10 @@
 <script lang="ts">
  import {api} from './net'
  import Icon from './Icon.svelte'
+ import {engineNames} from './formats'
  let {release,notify}:{release:number,notify:(message:string)=>void}=$props()
  const choices=[
-  ['mihomo','openwrt','OpenClash / Mihomo'],['stash','ios','Stash'],
+  ['mihomo','openwrt',engineNames.mihomo],['stash','ios',engineNames.stash],['clash-classic','openwrt','经典 Clash（兼容节点）'],
   ['surge','ios','Surge 6'],['surge5','ios','Surge 5'],['shadowrocket','ios','Shadowrocket']
  ]
  let selected=$state('mihomo'),manual=$state(''),error=$state(''),busy=$state(false),help=$state(false)

@@ -39,8 +39,8 @@ def owners(w,tid):
     pid=w["templates"][tid]["policy"];result={}
     for sid,row in w["sources"].items():
         binding=row.get("template")
-        if binding==tid or (row.get("scope")=="policy" and w["templates"].get(binding,{}).get("policy")==pid):
-            for n in row.get("owned",[]):result[n]=(sid,row["name"])
+        if row.get("scope")=="pool" or binding==tid or (row.get("scope")=="policy" and w["templates"].get(binding,{}).get("policy")==pid):
+            for n in (row["owned_templates"].get(tid,[]) if "owned_templates" in row else row.get("owned",[])):result[n]=(sid,row["name"])
     return result
 
 
@@ -61,13 +61,14 @@ def node_row(w,tid,key):
 
 
 def manual_targets(w,tid,node_id,scope):
-    if scope not in ("target","policy"):raise ValueError("节点管理范围无效")
+    if scope not in ("target","policy","pool"):raise ValueError("节点管理范围无效")
     if scope=="target":return [(tid,node_id)]
     from .node_health import key
     n,meta=node_row(w,tid,node_id);linked=meta.get("manual_id");out=[]
     if n["name"] in owners(w,tid):raise ValueError("订阅节点须在来源或单个模板中维护")
     for k,t in w["templates"].items():
-        if t["policy"]!=w["templates"][tid]["policy"]:continue
+        if scope!="pool" and t["policy"]!=w["templates"][tid]["policy"]:continue
+        if scope=="pool" and not (linked and meta.get("pool")):raise ValueError("此节点不是全局手动节点")
         book=t["identity"]["node"]
         for other in t["base"].get("proxies",[]):
             name=other["name"];m=book[name]

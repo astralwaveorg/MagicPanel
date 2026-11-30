@@ -17,7 +17,11 @@ def refresh(kind,key,actor,*,manual=False):
             row=w[table][key]
             url=row.get("url")
             if not url:raise source_nodes.SourceError("此项没有远程地址")
-            if kind=="source":target_rows=source_nodes.targets(w,row)
+            if kind=="source":
+                # Imported airports already carry their old provenance. Adopt the pool only
+                # as part of a successful refresh, never during an install or a failed fetch.
+                if w.get("origin_build") and row.get("scope")!="pool" and "owned" in row:source_nodes.share_existing(w,row)
+                target_rows=source_nodes.targets(w,row)
         try:body=fetch.get(url,row.get("ua") or "MagicPanel-Studio",row.get("headers") or [])
         except ssl.SSLError:raise source_nodes.SourceError("来源 TLS 校验失败，保留已有快照") from None
         except socket.gaierror:raise source_nodes.SourceError("来源域名解析失败，保留已有快照") from None
@@ -28,7 +32,14 @@ def refresh(kind,key,actor,*,manual=False):
         except Exception:raise source_nodes.SourceError("无法连接来源，保留已有快照") from None
         if kind=="source":
             try:
-                text=fetch.node_text(body);variants={e:ai.convert(text,e,subscription=True) for e in {v["engine"] for v in target_rows.values()}}
+                text=fetch.node_text(body);engines={v["engine"] for v in target_rows.values()}
+                if row.get("scope")=="pool":
+                    from .pool import variants as project
+                    nodes=ai.parse_nodes(text,subscription=True)
+                    if any(not isinstance(n,dict) or not all(n.get(k) for k in ("name","type","server","port")) or not 1<=int(n["port"])<=65535 for n in nodes):raise ValueError("节点字段无效")
+                    variants,row["incompatible"]=project(nodes,engines,row.get("udp","inherit"))
+                    row["snapshot_nodes"]=nodes
+                else:variants={e:ai.convert(text,e,subscription=True) for e in engines}
             except (ValueError,KeyError,TypeError):raise source_nodes.SourceError("订阅解析或协议校验失败，请检查订阅格式和客户端类型；保留已有快照") from None
             count=source_nodes.apply(w,key,variants,manual)
         else:

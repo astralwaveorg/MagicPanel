@@ -2,8 +2,11 @@
  import {onMount} from 'svelte'
  import {api,entries,lines,type State,type Business,type Intent} from './net'
  import type {Target} from './target'
+ import SectionNav from './SectionNav.svelte'
+ import GroupList from './GroupList.svelte'
+ import type {Detail} from './net'
  import {engineNames} from './formats'
- let {workspace,target,notify,refresh,navigate}:{workspace:State,target:Target,notify:(v:string)=>void,refresh:()=>Promise<void>,navigate:(page:string,t?:Partial<Target>)=>void}=$props()
+ let {workspace,target,notify,refresh,navigate,go,detail,view=$bindable('上网偏好')}:{go:(action:string,id?:string)=>void,detail:Detail|null,view?:string,workspace:State,target:Target,notify:(v:string)=>void,refresh:()=>Promise<void>,navigate:(page:string,t?:Partial<Target>)=>void}=$props()
  type Row={id?:string,group?:string,name:string,domains:string,process:string,must:boolean}
  let rows=$state<Row[]>([]),mode=$state<Intent['mode']>('proxy'),plan=$state<any>(null),error=$state(''),busy=$state(false)
  let tuning=$state<any>(null),tuneErr=$state(''),planErr=$state(''),networkChoice=$state(''),groupChoice=$state(''),preferText=$state(''),netType=$state(''),lastApply=$state<any>(null)
@@ -68,10 +71,11 @@
  }
  function target_of(line:string){const parts=(line||'').split(',');return parts[parts.length-1]}
 </script>
-<div class="title"><div><h1>分流策略</h1><p>先决定上网偏好和业务去向，再看这条设备、应用、线路上的实际首命中。</p></div><span class="version">{workspace.intent?.mode_name||'默认代理'}</span></div>
+<div class="title"><div><h1>分流策略</h1></div><span class="version">{workspace.intent?.mode_name||'默认代理'}</span></div>
+<SectionNav label="分流任务" items={['上网偏好','节点分组','策略分组','线路例外','调序建议']} value={view} choose={x=>view=x}/>
 {#if error}<div class="error" role="alert">{error}</div>{/if}
+{#if view==='上网偏好'}
 <section class="panel">
- <div class="sectionhead"><div><h3>上网偏好</h3><p>偏好会编译成普通策略组和规则，线路与设备例外仍然优先。</p></div></div>
  <div class="filters"><label>偏好<select aria-label="偏好" bind:value={mode}><option value="direct">纯直连</option><option value="proxy">默认代理</option><option value="split">按业务分流</option></select></label>
  <label>参照目标<select aria-label="参照目标" value={tid} onchange={e=>pick(e.currentTarget.value)}>{#if !tid}<option value="">选择可预览的基础模板</option>{/if}{#each refs as ref}<option value={ref.id}>{ref.label}</option>{/each}</select></label></div>
  {#if !tid}<p class="intro">当前客户端没有独立的草稿模板。可选择基础模板预览草稿，或到「规则管理」查看这个客户端已发布的规则。</p>{/if}
@@ -97,21 +101,28 @@
   {#each b.samples.slice(0,4) as s}<small>{s.request} → {sampleText(s.result)}</small>{/each}
   {#if b.unsupported}<small class="error">{b.unsupported}</small>{/if}</div></article>{/each}{/if}
  </div>
- <div class="health-grid">
+ <details class="sample-details"><summary>查看匹配样例与规则来源</summary><div class="health-grid">
   {#each [['明确直连','direct'],['必须代理','proxy'],['明确拒绝','reject']] as [label,key]}
   <section class="panel"><small>{label}</small>{#if plan.examples?.[key]?.length}{#each plan.examples[key].slice(0,2) as x}<p class="code">{x.request}</p><p>{sampleText(x.result)}</p>{/each}{:else}<p>当前配置里没有这类规则。可以在「规则管理」添加，或调整上网偏好。</p>{/if}</section>
   {/each}
  </div>
- <p class="intro">{plan.samples_source}{plan.remote_rules?.length?' 引用的规则集：'+plan.remote_rules.join('、'):' 没有引用远程规则集。'}</p>
+ <p class="intro">{plan.samples_source}{plan.remote_rules?.length?' 引用的规则集：'+plan.remote_rules.join('、'):' 没有引用远程规则集。'}</p></details>
 </section>
 {/if}
-<section class="panel"><div class="sectionhead"><div><h3>线路例外</h3><p>只改这条线路的候选顺序或规则去向，不影响其他线路。</p></div></div>
+{:else if view==='节点分组'||view==='策略分组'}
+<label>基础模板<select aria-label="分组基础模板" value={tid} onchange={e=>pick(e.currentTarget.value)}>{#each refs as r}<option value={r.id}>{r.label}</option>{/each}</select></label>
+{#if target.network!=='default'}<button onclick={()=>navigate('policy',{network:'default'})}>切换默认线路以编辑基础模板</button>{/if}
+{#if detail&&tid}<GroupList {detail} nodes={view==='节点分组'} {go} edit={target.network==='default'&&['admin','editor'].includes(workspace.role)}/>{:else}<p>请先选择基础模板。</p>{/if}
+{:else if view==='线路例外'}
+<section class="panel"><div class="sectionhead"><div><h3>线路例外</h3><p>参照 {workspace.profiles[target.profile]?.name||target.profile} / {engineNames[target.engine]||target.engine}，只影响所选线路。</p></div></div>
+ {#if !tid}<p class="intro">此客户端没有独立的草稿模板。请在「上网偏好」切换参照目标。</p>{/if}
  <div class="filters"><label>线路<select aria-label="线路" value={netSel} onchange={e=>networkChoice=e.currentTarget.value}>{#each entries(workspace.networks) as [k,n]}<option value={k}>{n.name}</option>{/each}</select></label>
  <label>业务策略组<select aria-label="业务策略组" value={groupSel} disabled={!groups.length} onchange={e=>groupChoice=e.currentTarget.value}>{#each groups as g}<option value={g}>{g}</option>{:else}<option value="">没有可选策略组</option>{/each}</select></label>
  <label>选择方式<select aria-label="选择方式" bind:value={netType}><option value="">继承模板</option><option value="select">手动选择</option><option value="fallback">按序故障切换</option><option value="url-test">延迟优选</option></select></label></div>
  <label>优先成员（每行一个，按顺序）<textarea rows="3" bind:value={preferText} placeholder="节点或 DIRECT"></textarea></label>
  <div class="actions"><button class="solid" disabled={busy||!groupSel} onclick={saveNetworkGroup}>保存线路例外</button><button onclick={()=>navigate('nodes')}>管理节点</button></div>
 </section>
+{:else}
 <section class="panel"><div class="sectionhead"><div><h3>基于证据的调优</h3><p>只移动已被证明不会影响首命中的规则；热度不会让宽规则越过窄例外。</p></div><button onclick={loadTuning}>刷新建议</button></div>
  {#if tuneErr}<p class="error" role="alert">{tuneErr}</p>{/if}
  {#if tuning}
@@ -124,3 +135,4 @@
  {#if lastApply}<div class="panel"><div class="sectionhead"><div><h3>刚才的调整可撤回</h3><p>{lastApply.rule} · 样例首命中变化 {lastApply.preview.samples.filter((x:any)=>x.changed).length} 条</p></div><button disabled={busy} onclick={revertSuggestion}>撤回</button></div></div>{/if}
  <div class="actions"><button onclick={()=>navigate('rules')}>手工调整规则顺序</button><button onclick={()=>navigate('devices')}>设备与回执</button></div>
 </section>
+{/if}

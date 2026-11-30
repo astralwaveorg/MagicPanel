@@ -35,7 +35,7 @@ def clean_question(text):
     if re.search(r'://|(?:password|token|密钥|密码|cookie|authorization)\s*[:=：]|[\w-]{38,}',text,re.I):
         raise ValueError("描述中含有链接或疑似凭据。请在节点导入中粘贴，或删除凭据再提问。")
     return text
-def convert(text,engine,*,subscription=False):
+def parse_nodes(text,*,subscription=False):
     text=text.strip()
     if not text or len(text)>(8_000_000 if subscription else 150000):raise ValueError("输入为空或过大")
     if text.lower().startswith(NODE_SCHEMES):
@@ -49,8 +49,11 @@ def convert(text,engine,*,subscription=False):
         except Exception:raise ValueError("请输入节点链接或 Clash/Stash 节点 YAML") from None
     nodes=doc.get("proxies",[doc]) if isinstance(doc,dict) else doc
     if not isinstance(nodes,list) or not nodes or len(nodes)>3000:raise ValueError("未找到有效节点")
+    return nodes
+
+def convert(text,engine,*,subscription=False):
     from .dialects import normalize
-    nodes=[normalize(n,engine) for n in nodes]
+    nodes=[normalize(n,engine) for n in parse_nodes(text,subscription=subscription)]
     for n in nodes:
         if not isinstance(n,dict) or not all(n.get(k) for k in ("name","type","server","port")):raise ValueError("节点需要名称、协议、地址与端口")
     return nodes

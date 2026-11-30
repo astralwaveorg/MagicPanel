@@ -50,7 +50,15 @@ def describe_egress(cfg):
     elif g.get("type")=="url-test":note="按延迟测试结果选择，具体节点由客户端决定。"
     elif g.get("type")=="load-balance":note="按负载分配，具体节点由客户端决定。"
     if first in groups:note=note or "第一项是另一个策略组，最终节点由它继续选择。"
-    return {"group":name,"type":g.get("type"),"members":members[:12],"first":first,"physical":physical,"note":note}
+    nodes={n["name"] for n in cfg.get("proxies",[])}
+    def proxy_path(current,seen):
+        if current in nodes:return True
+        if current not in groups or current in seen:return False
+        group=groups[current];items=group.get("proxies") or []
+        choices=items[:1] if group.get("type")=="select" else items
+        return any(proxy_path(v,seen|{current}) for v in choices)
+    return {"group":name,"type":g.get("type"),"members":members[:12],"first":first,"physical":physical,
+            "proxy_path":proxy_path(name,set()),"note":note}
 
 
 def proxy_exceptions(cfg):
@@ -103,8 +111,8 @@ def readiness(entry,intent):
     if not nodes:return {"state":"no_proxy","reason":"这份配置没有可用代理节点，唯一出口是直连，不能算代理就绪。","claimable":False}
     egress=entry.get("egress") or {}
     first=egress.get("first")
-    if first in (None,"DIRECT","REJECT"):
-        return {"state":"direct_only","reason":"代理节点已生成，但默认出口仍指向直连，需要在策略组里选择节点。","claimable":False}
+    if first in (None,"DIRECT","REJECT") or egress.get("proxy_path") is False:
+        return {"state":"direct_only","reason":"代理节点已生成，但默认选择没有可用的代理出口，请检查默认策略组和它引用的节点组。","claimable":False}
     if entry.get("retained_from"):
         return {"state":"retained","reason":"这份格式沿用发布 #"+str(entry["retained_from"])+" 的配置，新参数还无法等价转换。","claimable":True}
     if entry.get("empty"):
@@ -121,7 +129,7 @@ def node_names(t):
     out=[]
     for n in t["base"].get("proxies",[]):
         meta=book.get(n["name"],{})
-        if meta.get("disabled"):continue
+        if meta.get("disabled") or meta.get("dedicated"):continue
         out.append(meta.get("alias") or n["name"])
     return out
 
@@ -241,7 +249,8 @@ def save(w,p):
         cfg=cc.compile_template(w,t)[0]
         nodes=[n["name"] for n in cfg.get("proxies",[])]
         default=default_group(cfg) or GROUP_NAME
-        wanted=["DIRECT"] if mode=="direct" else list(nodes)+["DIRECT"]
+        public="公共节点" if w.get("workspace_generation")==3 and "公共节点" in t.get("node_groups",{}) else None
+        wanted=["DIRECT"] if mode=="direct" else ([public] if public else list(nodes))+["DIRECT"]
         g=next((g for g in t["base"].get("proxy-groups",[]) if g["name"]==default),None)
         if g is None:
             g={"name":default,"type":"select","proxies":[]}
@@ -261,7 +270,7 @@ def save(w,p):
             refresh=earlier is None or earlier.get("group")!=item["group"] or bool(earlier.get("must"))!=item["must"]
             for tid,t in sorted(w["templates"].items()):
                 cfg=cc.compile_template(w,t)[0]
-                nodes=[n["name"] for n in cfg.get("proxies",[])]
+                nodes=["公共节点"] if w.get("workspace_generation")==3 and "公共节点" in t.get("node_groups",{}) else node_names(t)
                 groups=t["base"].setdefault("proxy-groups",[])
                 g=next((g for g in groups if g["name"]==item["group"]),None)
                 if g is None:

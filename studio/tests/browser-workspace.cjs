@@ -12,15 +12,15 @@ try{
  const ctx=await browser.newContext({viewport:{width,height:850},permissions:['clipboard-read','clipboard-write']})
  const p=await ctx.newPage(),errors=[];p.setDefaultTimeout(9000);p.on('pageerror',e=>errors.push(e.message))
  if(process.env.STUDIO_QA_DEBUG)p.on('request',r=>{const b=r.postData()||'';if(r.url().includes('/api/edit')&&b.includes('device_save'))console.log('DEV-EDIT',b)})
- const nav=async n=>{const menu=p.getByRole('navigation');const button=menu.getByRole('button',{name:n,exact:true});if(!await button.isVisible())await menu.getByRole('button',{name:'更多功能',exact:true}).click();await button.click()}
+ const nav=async n=>{const sub={'订阅地址':'生成订阅','设备管理':'我的配置','订阅转换':'订阅转换'}[n];if(sub||n==='设备管理')n='配置管理';const menu=p.getByRole('navigation');const button=menu.getByRole('button',{name:n,exact:true});if(!await button.isVisible())await menu.getByRole('button',{name:'更多功能',exact:true}).click();await button.click();if(sub)await p.getByRole('group',{name:'配置用途'}).getByRole('button',{name:sub,exact:true}).click()}
  const fits=async(stage)=>{const over=await p.evaluate(()=>Array.from(document.querySelectorAll('body *')).filter(e=>e.getBoundingClientRect().right>innerWidth+1).slice(0,4).map(e=>[e.tagName,e.className]));if(await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth))layoutErrors.push('overflow: '+stage+' '+width+' '+JSON.stringify(over))}
  const waitFor=async(fn,label)=>{try{await p.waitForFunction(fn,null,{timeout:12000})}catch(e){throw Error('wait '+label+' href='+(await p.evaluate(()=>location.href))+' alerts='+(await p.evaluate(()=>Array.from(document.querySelectorAll('[role=alert]')).map(x=>x.textContent.slice(0,120)).join('|')))+' body='+(await p.evaluate(()=>document.body.innerText.slice(0,500).replace(/\n/g,' / '))))}}
  const shot=async stage=>{if(!shots||![390,1366].includes(width))return;await p.evaluate(()=>window.scrollTo(0,0));await p.screenshot({path:shots+'/'+stage+'-'+width+'.png',fullPage:false})}
  await p.goto(origin);await fits('login');await p.getByLabel('用户名').fill('review');await p.getByLabel('密码',{exact:true}).fill(process.env.STUDIO_QA_PASSWORD);await p.getByRole('button',{name:'登录',exact:true}).click()
  // Cold start: the device page asks for a source and explains the three preferences.
- await p.getByRole('heading',{name:'设备管理',exact:true}).waitFor();await fits('devices cold start')
+ await p.getByRole('heading',{name:'配置管理',exact:true}).waitFor();await fits('devices cold start')
  const menu=p.getByRole('navigation',{name:'主导航'})
- const names=['设备管理','订阅地址','分流策略','节点管理','规则管理','平台模板','订阅转换','系统维护']
+ const names=['配置管理','节点管理','分流策略','规则管理','平台模板','系统维护']
  const visibleLabels=()=>menu.locator('button:visible').allTextContents().then(x=>x.map(t=>t.trim()))
  if(width<=780){
   assert.deepEqual(await visibleLabels(),[...names.slice(0,3),'更多功能'])
@@ -39,7 +39,7 @@ try{
  assert.equal(await p.getByRole('heading',{name:'规则管理',exact:true}).count(),0,'choosing a preference must not navigate away')
  assert.equal(await p.getByLabel('来源名称').inputValue(),'界面验收')
  await p.getByLabel('上网偏好').selectOption('direct')
- assert.equal(await p.getByRole('heading',{name:'设备管理',exact:true}).count(),1)
+ assert.equal(await p.getByRole('heading',{name:'配置管理',exact:true}).count(),1)
  assert.equal(await p.getByRole('button',{name:'接入并检查'}).count(),1,'the submit action stays in the wizard')
  // The first submitted preference is deliberately not the default one.
  await p.getByLabel('上网偏好').selectOption('split')
@@ -49,7 +49,7 @@ try{
  assert.equal(await p.getByLabel('来源名称').inputValue(),'界面验收')
  await fits('source failure');await shot('source-failure');await p.getByRole('button',{name:'取消',exact:true}).click()
  // Use a self-built node so the whole flow stays offline and deterministic.
- await nav('节点管理');await p.getByRole('button',{name:'节点',exact:true}).click()
+ await nav('节点管理');await p.getByRole('button',{name:'手动节点',exact:true}).click()
  await p.getByRole('button',{name:'手动录入',exact:true}).click()
  await p.getByRole('button',{name:'下一步'}).click()
  const entry=p.getByRole('dialog');await entry.getByLabel('节点名称').fill('QA-'+width)
@@ -64,7 +64,7 @@ try{
  await p.getByRole('status').filter({hasText:'已发布'}).waitFor()
  // Register an Android device on the mobile carrier line and import it.
  await nav('设备管理')
- await p.getByRole('button',{name:/添加我的第一台设备|添加设备/}).first().click()
+ await p.getByRole('button',{name:/添加独立设备回执|添加设备/}).first().click()
  const dlg=p.getByRole('dialog');await dlg.getByLabel('设备别名').fill('我的手机');await dlg.getByLabel('平台').selectOption('platform-android')
  await dlg.getByRole('button',{name:'下一步'}).click()
  const step=p.getByRole('dialog');await step.getByLabel('默认线路').selectOption('mobile');await step.getByRole('button',{name:'保存设备'}).click()
@@ -73,7 +73,7 @@ try{
  await nav('系统维护');await p.getByRole('button',{name:'校验并发布'}).click();await p.getByRole('dialog').getByRole('button',{name:'校验并发布'}).click()
  await p.getByRole('status').filter({hasText:'已发布'}).waitFor();await nav('设备管理')
  await card.getByRole('link',{name:'导入'}).waitFor()
- const [format,copyFeed,first,heading]=await Promise.all([p.getByLabel('节点格式'),p.getByRole('button',{name:'复制纯节点地址'}),card,p.getByRole('heading',{name:'设备管理',exact:true})].map(x=>x.boundingBox()))
+ const [format,copyFeed,first,heading]=await Promise.all([p.getByLabel('节点格式'),p.getByRole('button',{name:'复制纯节点地址'}),card,p.getByRole('heading',{name:'配置管理',exact:true})].map(x=>x.boundingBox()))
  assert(Math.abs(format.y-copyFeed.y)<=1&&Math.abs(format.height-copyFeed.height)<=1,'node format and copy must align and have equal height')
  assert(first.y-heading.y<(width>=1000?100:185),'the toolbar must leave the first device near the page title')
  assert.equal(await card.getByRole('link',{name:'导入'}).count(),1,'the phone must get exactly one import action')
@@ -93,7 +93,7 @@ try{
  catch(e){throw Error('after reload href='+(await p.evaluate(()=>location.href))+' hash='+(await p.evaluate(()=>location.hash)))}
  await p.getByRole('heading',{name:'规则管理',exact:true}).waitFor()
  assert.equal(await p.getByRole('heading',{name:'这台设备的生效规则'}).count(),1,'reload must keep the device target')
- assert.deepEqual(await p.locator('.tabs button').allTextContents(),['客户端规则','远程规则','规则条目','仓库规则集'])
+ assert.deepEqual(await p.locator('.tabs button').allTextContents(),['客户端规则','远程规则','规则条目','仓库规则集','规则体检'])
  // Rule replay for the same target: an unexplained request lands on the fallback.
  await p.getByRole('button',{name:'回放与解释'}).click()
  await p.getByRole('button',{name:'回放',exact:true}).click()
@@ -133,7 +133,7 @@ try{
  if(process.env.STUDIO_QA_DEBUG)console.log('seed',JSON.stringify(seeded))
  await nav('设备管理')
  await p.reload()
- await p.getByRole('heading',{name:'设备管理',exact:true}).waitFor()
+ await p.getByRole('heading',{name:'配置管理',exact:true}).waitFor()
  if(process.env.STUDIO_QA_DEBUG)console.log('cards',await p.locator('.list article').allTextContents())
  const emptyCard=p.locator('article').filter({hasText:'NoNodeDesktop'});await emptyCard.getByRole('button',{name:'复制'}).waitFor()
  assert.equal(seededEntry.state,'no_proxy')
@@ -186,7 +186,7 @@ with s.tx(True) as c:
 `],{encoding:'utf8'});assert.equal(probeReceipt.status,0,probeReceipt.stderr)
  // An OpenClash provider must contain only the published nodes, even under a direct policy.
  await nav('设备管理')
- await p.getByLabel('节点格式').selectOption('shadowrocket');await p.getByRole('button',{name:'复制纯节点地址'}).click()
+ assert.equal(await p.getByLabel('节点格式').locator('option[value="mihomo"]').innerText(),'Mihomo');await p.getByLabel('节点格式').selectOption('shadowrocket');await p.getByRole('button',{name:'复制纯节点地址'}).click()
  await p.getByRole('status').filter({hasText:'已复制 Shadowrocket 的纯节点地址'}).waitFor()
  const rocket=await p.request.get(await p.evaluate(()=>navigator.clipboard.readText()));assert.equal(rocket.status(),200)
  assert.match(Buffer.from(await rocket.text(),'base64').toString(),/^(ss|trojan|vless|hysteria2):\/\//)
@@ -207,11 +207,12 @@ with s.tx(True) as c:
  // A derived platform can be inspected but not edited, including after a reload.
  for(const os of ['Linux','OpenWrt']){
   await nav('订阅地址')
-  await p.getByRole('heading',{name:'订阅地址',exact:true}).waitFor()
-  await p.locator('.platform-picker button').first().waitFor()
+  await p.getByRole('heading',{name:'默认与自定义配置',exact:true}).waitFor()
+  await p.getByLabel('订阅内容').waitFor()
+  if(await p.getByLabel('设备平台',{exact:true}).isVisible()){await p.getByLabel('设备平台',{exact:true}).selectOption('platform-'+os.toLowerCase())}else{
   const platformButton=p.getByRole('button',{name:os,exact:true})
   if(await platformButton.count()===0)await p.getByRole('button',{name:'其他平台'}).click()
-  await platformButton.click()
+  await platformButton.click()}
   if(os==='OpenWrt')await p.getByLabel('订阅内容').selectOption({label:'完整配置（节点、策略组和规则）'})
   await p.getByRole('button',{name:'查看这份配置的生效规则'}).click()
   await p.waitForFunction(name=>location.hash.includes('profile=platform-'+name),os.toLowerCase())
@@ -275,18 +276,20 @@ with s.tx(True) as c:
    await p.getByRole('region',{name:'调整引用顺序'}).getByRole('button',{name:'取消'}).click()
   }
  }
- await nav('节点管理');await p.getByRole('button',{name:'客户端适配',exact:true}).click();await p.getByRole('heading',{name:'客户端节点适配'}).waitFor();await fits('native compatibility')
- await p.getByRole('button',{name:'订阅来源',exact:true}).click();await fits('sources')
+ await nav('平台模板');await p.getByRole('button',{name:'客户端适配',exact:true}).click();await p.getByRole('heading',{name:'客户端节点适配'}).waitFor();await fits('native compatibility')
+ await nav('节点管理');await p.getByRole('button',{name:'机场订阅',exact:true}).click();await fits('sources')
  assert(await p.locator('.list article').filter({hasText:'界面验收'}).count()>=1)
  await nav('分流策略');await fits('policy')
- await nav('系统维护');await p.getByRole('heading',{name:'操作记录'}).waitFor();await fits('operations')
+ await nav('系统维护');await p.getByRole('button',{name:'历史记录',exact:true}).click();await p.getByRole('button',{name:'操作记录',exact:true}).click();await p.getByRole('heading',{name:'操作记录'}).waitFor();await fits('operations')
  if(width===1366){
   const events=p.getByRole('region',{name:'操作记录',exact:true}),releases=p.getByRole('region',{name:'发布记录',exact:true})
   await events.getByRole('button',{name:'下一页'}).click();await events.getByText(/第 2 \/ /).waitFor()
   await events.getByRole('button',{name:'清空历史'}).click();await events.getByRole('button',{name:'取消'}).click()
   await events.getByRole('button',{name:'上一页'}).click()
+  await p.getByRole('button',{name:'发布记录',exact:true}).click()
   await releases.getByRole('button',{name:'清空历史'}).click();await releases.getByRole('button',{name:'确认清空'}).click()
   await releases.getByText(/共 1 条/).waitFor();await releases.getByText('生效中').waitFor()
+  await p.getByRole('button',{name:'操作记录',exact:true}).click()
   await events.getByRole('button',{name:'刷新记录'}).click()
   await events.getByRole('button',{name:'清空历史'}).click();await events.getByRole('button',{name:'确认清空'}).click()
   await events.getByText('暂无操作记录。').waitFor()
@@ -303,6 +306,7 @@ with s.tx(True) as c:
   await p.goto(origin+'/#policy?profile='+pid+'&engine=mihomo&network=telecom');await p.reload()
   await p.getByRole('heading',{name:'这份配置会怎么走'}).waitFor()
   assert.equal(await p.getByLabel('参照目标').inputValue(),pf.adapters.mihomo)
+  await p.getByRole('button',{name:'线路例外',exact:true}).click()
   assert.equal(await p.getByLabel('业务策略组').inputValue(),'出差出口')
   assert.equal(await p.getByLabel('线路',{exact:true}).inputValue(),'telecom')
   await p.getByLabel('选择方式').selectOption('fallback')
@@ -311,10 +315,65 @@ with s.tx(True) as c:
   assert.equal((await read('state')).networks.telecom.groups['出差出口'].type,'fallback')
   await p.goto(origin+'/#policy?profile=platform-ios&engine=surge&network=default')
   await p.getByText(/当前客户端没有独立的草稿模板/).waitFor()
+  await p.getByRole('button',{name:'线路例外',exact:true}).click()
   assert(await p.getByRole('button',{name:'保存线路例外'}).isDisabled())
   await nav('规则管理');await p.getByRole('button',{name:'回放与解释'}).click()
   await p.getByText('出差会议',{exact:true}).waitFor()
-  await p.goto(origin+'/#home');await p.getByRole('heading',{name:'订阅地址',exact:true}).waitFor()
+  await p.goto(origin+'/#home');await p.getByRole('heading',{name:'默认与自定义配置',exact:true}).waitFor()
+ }
+ // Large inventories page after filtering, and switching scope stays in this view.
+ await p.route('**/api/templates/*?network=*',async r=>{
+  const source=await r.fetch(),detail=await source.json()
+  detail.nodes=Array.from({length:61},(_,i)=>({id:'sample-'+i,name:'样例节点 '+(i+1),type:'trojan',health:'pending'}))
+  await r.fulfill({response:source,json:detail})
+ })
+ await nav('平台模板');await p.getByRole('button',{name:'模板节点',exact:true}).click()
+ await p.locator('.scope-picker summary').click()
+ await p.getByLabel('平台模板',{exact:true}).selectOption('platform-android')
+ await p.waitForFunction(()=>location.hash.startsWith('#templates?')&&location.hash.includes('profile=platform-android'))
+ const inventory=p.getByRole('region',{name:'节点列表'})
+ await inventory.getByText('样例节点 25',{exact:true}).waitFor()
+ assert.equal(await inventory.locator('article').count(),25)
+ await inventory.getByRole('button',{name:'下一页'}).first().click()
+ await inventory.getByText('样例节点 26',{exact:true}).waitFor()
+ await p.getByRole('textbox',{name:'搜索'}).fill('样例节点 61')
+ await inventory.getByText('样例节点 61',{exact:true}).waitFor()
+ assert.equal(await inventory.locator('article').count(),1)
+ await p.getByRole('textbox',{name:'搜索'}).fill('')
+ await inventory.getByText('样例节点 1',{exact:true}).waitFor()
+ await p.unroute('**/api/templates/*?network=*')
+ await nav('规则管理');await p.goBack()
+ await p.getByRole('button',{name:'模板列表',exact:true,pressed:true}).waitFor()
+ // Generate a real local conversion, open its output, and verify that focus follows the result.
+ await nav('订阅转换')
+ await p.getByLabel('订阅或节点').fill('proxies:\n- {name: QA, type: trojan, server: example.net, port: 443, password: fixture}')
+ await p.getByLabel('配置名称').fill('版式验收')
+ await p.getByRole('button',{name:'生成转换地址'}).click()
+ const output=p.getByRole('heading',{name:'版式验收',exact:true})
+ await output.waitFor();await p.waitForFunction(()=>document.activeElement?.textContent==='版式验收')
+ const file=await p.request.get(await p.getByRole('link',{name:'下载配置',exact:true}).getAttribute('href'))
+ assert.equal(file.status(),200);assert.equal(require('js-yaml').load(await file.text()).proxies[0].name,'QA')
+ await fits('conversion result')
+ if(width===1366){
+  await nav('节点管理');await p.getByRole('button',{name:'机场订阅',exact:true}).click()
+  await p.locator('.list article').filter({hasText:'界面验收'}).getByRole('button',{name:'设置'}).click()
+  assert.equal(await p.getByRole('dialog').locator('input[name=url]').inputValue(),'https://unreachable.invalid/sub')
+  assert.equal(await p.getByRole('dialog').locator('select[name=group],select[name=scope]').count(),0)
+  await p.keyboard.press('Escape');await nav('订阅地址')
+  await p.getByRole('button',{name:'保存为我的配置'}).click()
+  await p.getByLabel('保存名称').fill('出差订阅');await p.getByRole('button',{name:'保存配置',exact:true}).click()
+  await p.getByRole('status').filter({hasText:'专用地址'}).waitFor()
+  await nav('设备管理');const saved=p.locator('.list article').filter({hasText:'出差订阅'})
+  await saved.getByRole('link',{name:'修改选项'}).click()
+  assert.equal(await p.getByLabel('已保存的配置').locator('option:checked').textContent(),'出差订阅')
+  await nav('规则管理');await p.getByRole('button',{name:'规则体检'}).click();await p.getByRole('heading',{name:'规则体检'}).waitFor()
+ }
+ if(width===390){
+  await nav('平台模板');await p.getByRole('button',{name:'新建模板',exact:true}).click()
+  const dialog=p.getByRole('dialog');await p.setViewportSize({width,height:415})
+  await dialog.locator('.sheet-fields').evaluate(e=>e.scrollTop=e.scrollHeight)
+  await p.waitForFunction(()=>{let r=document.querySelector('dialog footer')?.getBoundingClientRect();return r&&r.top>=0&&r.bottom<=innerHeight+1})
+  await p.keyboard.press('Escape');await p.setViewportSize({width,height:850})
  }
  await p.getByRole('button',{name:'退出',exact:true}).click();await p.getByRole('button',{name:'登录',exact:true}).waitFor();assert.deepEqual(errors,[])
  await ctx.close()

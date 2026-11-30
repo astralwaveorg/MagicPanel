@@ -49,7 +49,7 @@ def decision(c,w,now=None):
         raise ValueError("首次启用前请核对已有专用隧道，现有订阅继续使用上一版")
     keys=inventory(w,private);ev=evidence(c)
     states={k:status(k,ev,now)[0] for k in keys}
-    if any(v in ("pending","stale") for v in states.values()):raise AwaitingChecks("节点检测尚未完成或已过期；现有订阅继续使用上一版")
+    if (w.get("workspace_generation")!=3 or "ok" not in states.values()) and any(v in ("pending","stale") for v in states.values()):raise AwaitingChecks("节点检测尚未完成或已过期；现有订阅继续使用上一版")
     good={k for k,v in states.items() if v=="ok"}
     if keys and not good:raise ValueError("没有节点通过连接检测，保留上一版订阅")
     return good,s.digest(s.encode(sorted(good)))

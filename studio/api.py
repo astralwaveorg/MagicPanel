@@ -174,6 +174,19 @@ def queue_node_check(body:dict,user=Depends(actor)):
         keys={k for k in keys if now-ev.get(k,(0,))[0]>=60}
         c.executemany("INSERT OR IGNORE INTO node_rechecks VALUES(?,?)",[(k,now) for k in keys])
         return {"queued":len(keys)}
+@app.get("/api/sources/{sid}/settings")
+def source_settings(sid:str,user=Depends(actor)):
+    with s.tx() as c:
+        row=s.workspace(c)[1]["sources"][sid]
+        return JSONResponse({"url":row.get("url","")},headers={"Cache-Control":"private, no-store"})
+
+@app.get("/api/inventory/pool")
+def pool_inventory(user=Depends(actor)):
+    from .pool import listing
+    with s.tx() as c:
+        rev,w=s.workspace(c)
+        return {"revision":rev,"nodes":listing(c,w)}
+
 @app.get("/api/resources/{name}")
 def resource(name:str,user=Depends(actor)):
     with s.tx() as c:
@@ -305,6 +318,10 @@ def assistance(body:dict,user=Depends(actor)):
 @app.post("/api/node-preview")
 def node_preview(body:dict,user=Depends(actor)):
     with s.tx() as c:rev,w=s.workspace(c)
+    if body.get("scope")=="pool":
+        nodes=ai.parse_nodes(body["text"])
+        ai.convert(json.dumps(nodes,ensure_ascii=False),"mihomo")
+        return {"revision":rev,"summary":f"将 {len(nodes)} 个手动节点加入共享池，可在节点分组中引用。","op":"pool_nodes","data":{"nodes":nodes}}
     if body.get("scope")=="policy":
         pid=w["templates"][body["template"]]["policy"]
         engines={t["engine"] for t in w["templates"].values() if t["policy"]==pid}
@@ -365,6 +382,20 @@ def subscription_info(user=Depends(actor)):
                 "intent":{"mode":published["mode"],"mode_name":MODES[published["mode"]],"asked":bool(intent.get("asked"))},
                 "draftIntent":{"mode":intent["mode"],"mode_name":MODES[intent["mode"]],"asked":bool(intent.get("asked"))},
                 "live":{"id":c.execute("SELECT release FROM live").fetchone()[0]}}
+@app.get("/api/config-presets")
+def list_presets(user=Depends(actor)):
+    from . import presets
+    with s.tx() as c:return {"items":presets.rows(c,request_origin.get())}
+
+@app.post("/api/config-presets")
+def write_preset(body:dict,user=Depends(actor)):
+    from . import presets
+    with s.tx(True) as c:
+        if body.get("delete"):
+            if not c.execute("DELETE FROM config_presets WHERE id=?",(body["id"],)).rowcount:raise ValueError("保存的配置不存在")
+            return {}
+        return {"id":presets.save(c,body)}
+
 @app.get("/api/subscription/nodes")
 def checked_list_info(req:Request,user=Depends(actor)):
     from . import node_lists
@@ -375,7 +406,7 @@ def checked_list_info(req:Request,user=Depends(actor)):
         _,opts,_=subs.options([*req.query_params.multi_items(),("list","true"),("checked","true")],cat)
         from urllib.parse import urlencode
         meta=node_lists.build(c,cat,opts)[1]
-        args=urlencode(dict(template=opts["_profile"],type=opts["_engine"],network=opts.get("network","default"),list="true",checked="true"))
+        args=urlencode(dict(template=opts["_profile"],type="clash-classic" if opts.get("_classic") else opts["_engine"],network=opts.get("network","default"),list="true",checked="true"))
         return {**meta,"url":request_origin.get()+"/sub/"+s.unseal(row[0]).decode()+"?"+args if meta["count"] else ""}
 
 @app.post("/api/subscription/rotate")
@@ -385,30 +416,56 @@ def subscription_rotate(user=Depends(actor)):
     return {"ok":True}
 @app.api_route("/sub/{token}",methods=["GET","HEAD"])
 def subscription_config(token:str,req:Request):
+    with s.tx() as c:return render_subscription(c,token,req,list(req.query_params.multi_items()),request_origin.get()+"/sub/"+token)
+
+@app.api_route("/p/{token}",methods=["GET","HEAD"])
+def preset_config(token:str,req:Request):
+    from . import presets
+    if req.query_params:raise ValueError("保存的配置使用固定选项")
     with s.tx() as c:
-        rid,cat=subs.catalog(c,token)
-        from . import node_health
-        entry,opts,name=subs.options(req.query_params.multi_items(),cat)
-        root=request_origin.get()+"/sub/"+token
-        conf=entry.get("format")=="conf"
-        if opts.get("checked") or (opts.get("list") and node_health.strict(c)):
-            from . import node_lists
-            raw,meta=node_lists.build(c,cat,opts)
-            if not meta["count"]:raise HTTPException(503,"暂时没有通过检测且可供此引擎使用的节点",headers={"Cache-Control":"no-store","Retry-After":"300"})
-            resp=raw_response(req,raw,"text/yaml" if meta["format"]=="yaml" else "text/plain")
-            resp.headers.update({"Cache-Control":"private, no-cache","Content-Disposition":subs.disposition(name,"yaml" if meta["format"]=="yaml" else "txt"),
-                "X-Studio-Release":str(rid),"X-Studio-Content-Release":str(rid),"X-Studio-Nodes":str(meta["count"])})
-            return resp
-        if conf:
-            data=s.read_blob(c,entry["config"])
-            from .apple import MARK
-            from urllib.parse import urlencode
-            value=data.decode().replace(MARK+"/",f"{root}/r/{entry.get('retained_from',rid)}/").replace("{FEED_HOST}",urlsplit(request_origin.get()).hostname)
-            if opts["_engine"] in ("surge","surge5"):value="#!MANAGED-CONFIG "+root+"?"+urlencode(req.query_params.multi_items())+" interval=86400\n"+value
-            raw=value.encode()
-        else:
-            from .serve_cache import get
-            raw=get(entry,rid,root,opts,lambda:subs.render(s.read_blob(c,entry["config"]),root,rid,opts,entry.get("yaml_revision",1)))
+        shared,args=presets.resolve(c,token)
+        return render_subscription(c,shared,req,list(args.items()),request_origin.get()+"/p/"+token,True)
+
+@app.api_route("/p/{token}/r/{rid}/{key}",methods=["GET","HEAD"])
+def preset_resource(token:str,rid:int,key:str,req:Request):
+    from . import presets
+    with s.tx() as c:
+        shared,args=presets.resolve(c,token)
+        if args.get("list"):raise HTTPException(404)
+        _,cat=subs.catalog(c,shared,rid)
+        entry,_,_=subs.options(args.items(),cat)
+        if key not in entry.get("resources",[]):raise HTTPException(404)
+        raw=s.read_blob(c,key)
+        return raw_response(req,raw,"text/plain" if entry.get("format")=="conf" else "application/octet-stream")
+
+def render_subscription(c,token,req,items,root,preset=False):
+    rid,cat=subs.catalog(c,token)
+    from . import node_health
+    entry,opts,name=subs.options(items,cat)
+    conf=entry.get("format")=="conf"
+    if preset and not opts.get("list"):
+        from .intent import readiness
+        from .delivery import published_entry
+        state=readiness(published_entry(c,entry),cat.get("intent") or {"mode":"proxy"})
+        if not state["claimable"]:raise HTTPException(503,state["reason"],headers={"Retry-After":"300"})
+    if opts.get("checked") or (opts.get("list") and node_health.strict(c)):
+        from . import node_lists
+        raw,meta=node_lists.build(c,cat,opts)
+        if not meta["count"]:raise HTTPException(503,"暂时没有通过检测且可供此引擎使用的节点",headers={"Cache-Control":"no-store","Retry-After":"300"})
+        resp=raw_response(req,raw,"text/yaml" if meta["format"]=="yaml" else "text/plain")
+        resp.headers.update({"Cache-Control":"private, no-cache","Content-Disposition":subs.disposition(name,"yaml" if meta["format"]=="yaml" else "txt"),
+            "X-Studio-Release":str(rid),"X-Studio-Content-Release":str(rid),"X-Studio-Nodes":str(meta["count"])})
+        return resp
+    if conf:
+        data=s.read_blob(c,entry["config"])
+        from .apple import MARK
+        from urllib.parse import urlencode
+        value=data.decode().replace(MARK+"/",f"{root}/r/{entry.get('retained_from',rid)}/").replace("{FEED_HOST}",urlsplit(request_origin.get()).hostname)
+        if opts["_engine"] in ("surge","surge5"):value="#!MANAGED-CONFIG "+root+("" if preset else "?"+urlencode(items))+" interval=86400\n"+value
+        raw=value.encode()
+    else:
+        from .serve_cache import get
+        raw=get(entry,rid,root,opts,lambda:subs.render(s.read_blob(c,entry["config"]),root,rid,opts,entry.get("yaml_revision",1)))
     resp=raw_response(req,raw,"text/plain" if conf else "text/yaml")
     resp.headers["Content-Disposition"]=subs.disposition(name,"conf" if conf else "yaml")
     resp.headers["X-Studio-Release"]=str(rid)
@@ -563,7 +620,8 @@ def inventory_rules(template:str,network:str="default",user=Depends(actor)):
     from . import routing,inventory
     with s.tx() as c:
         rev,w=s.workspace(c);t=routing.effective(w,w["templates"][template],network)
-        return {"revision":rev,"conflicts":inventory.conflicts(w,t),"lines":[t.get("resolved_rules",{}).get(r,w["rules"][r]) for r in t["order"] if not w.get("rule_state",{}).get(r,{}).get("disabled")]}
+        from . import rule_equiv
+        return {"revision":rev,"duplicates":rule_equiv.report(w,template),"networks":len(w["networks"]),"conflicts":[{**x,"line":t.get("resolved_rules",{}).get(x["id"],w["rules"][x["id"]])} for x in inventory.conflicts(w,t)],"lines":[t.get("resolved_rules",{}).get(r,w["rules"][r]) for r in t["order"] if not w.get("rule_state",{}).get(r,{}).get("disabled")]}
 
 
 @app.post("/api/inventory/node")

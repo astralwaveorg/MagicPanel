@@ -11,6 +11,7 @@ def change(w,p,delete=False):
         g=next((g for g in groups if g["name"]==(name if delete else prev)),None)
         if delete:
             if not g:raise ValueError("策略组不存在")
+            if any(plan.get("groups",{}).get(name) is not None or name in plan.get("rules",{}).get("targets",{}).values() or any(name in g.get("prefer",[]) for g in plan.get("groups",{}).values()) for d in w.get("devices",{}).values() if d.get("template")==k for plan in d.get("overrides",{}).values()):raise ValueError("独立配置仍引用此组")
             refs=inventory.references(w,k,name)
             if any(refs.values()) or any(name in plan.get("groups",{}) for plan in w["networks"].values()):raise ValueError("策略组仍被规则、节点、其他组或线路引用，无法删除")
             if any(src.get("group")==name and (src.get("template")==k or src.get("scope")=="policy" and w["templates"].get(src.get("template"),{}).get("policy")==t["policy"]) for src in w["sources"].values()):raise ValueError("订阅来源仍绑定此组")

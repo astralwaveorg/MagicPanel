@@ -11,9 +11,10 @@ if (new URL(origin).hostname !== '127.0.0.1' || !['direct','proxy','split'].incl
     const p = await browser.newPage({viewport:{width:1366,height:900}})
     const button = name => p.getByRole('button',{name,exact:true}).first()
     const nav = async name => {
+      const sub={'订阅地址':'生成订阅','设备管理':'我的配置'}[name];if(sub||name==='设备管理')name='配置管理'
       const menu = p.getByRole('navigation'), target = menu.getByRole('button',{name,exact:true})
       if (!await target.isVisible()) await menu.getByRole('button',{name:'更多功能',exact:true}).click()
-      await target.click()
+      await target.click();if(sub)await button(sub).click()
     }
     const read = async path => {
       const r = await p.request.get(origin+'/api/'+path,{headers:{'X-Studio':'1'}})
@@ -24,7 +25,7 @@ if (new URL(origin).hostname !== '127.0.0.1' || !['direct','proxy','split'].incl
     await p.getByLabel('用户名').fill('review')
     await p.getByLabel('密码',{exact:true}).fill(process.env.STUDIO_QA_PASSWORD)
     await button('登录').click()
-    await p.getByRole('heading',{name:'设备管理',exact:true}).waitFor()
+    await p.getByRole('heading',{name:'配置管理',exact:true}).waitFor()
     await nav('订阅地址')
     await button('Windows').click()
     assert(await button('复制订阅地址').isDisabled())
@@ -88,9 +89,10 @@ if (new URL(origin).hostname !== '127.0.0.1' || !['direct','proxy','split'].incl
     assert.equal(r.status(),200)
     const cfg=yaml.load(await r.text())
     assert.equal(cfg.rules.at(-1),'MATCH,默认出口')
-    assert.deepEqual(cfg.proxies.map(n=>n.name),['Fixture / Probe'])
+    assert.deepEqual(cfg.proxies.map(n=>n.name),['Probe'])
     const group=cfg['proxy-groups'].find(g=>g.name==='默认出口')
-    assert.deepEqual(group.proxies,mode==='direct'?['DIRECT']:['Fixture / Probe','DIRECT'])
+    assert.deepEqual(group.proxies,mode==='direct'?['DIRECT']:['公共节点','DIRECT'])
+    assert.deepEqual(cfg['proxy-groups'].find(g=>g.name==='公共节点').proxies,['Probe'])
     if (mode==='direct') {
       // One platform, two published formats: a Surge-only rule uses a proxy group.
       const post=async (path,body)=>{
@@ -98,7 +100,7 @@ if (new URL(origin).hostname !== '127.0.0.1' || !['direct','proxy','split'].incl
         assert.equal(res.status(),200)
       }
       const edit=async(op,data)=>post('edit',{revision:(await read('state')).revision,op,data})
-      await edit('group_save',{template:'platform-ios-stash',name:'专线',type:'select',members:['Fixture / Probe']})
+      await edit('group_save',{template:'platform-ios-stash',name:'专线',type:'select',members:['Probe']})
       await edit('native_rules',{profile:'platform-ios',engine:'surge5',content:'DOMAIN,voice.fixture.test,专线'})
       const state=await read('state')
       await post('release',{revision:state.revision,expected:state.live.id,request:require('node:crypto').randomUUID()})

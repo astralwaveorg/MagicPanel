@@ -21,7 +21,7 @@
   let active=true;err='';result=null;api('released-rules?'+params).then(x=>{if(active)result=x}).catch(e=>{if(active)err=e.message});return()=>{active=false}})
 </script>
 <section class="panel rule-output">
- <div class="sectionhead"><div><h2>{target.device?'这台设备的生效规则':'客户端分流规则'}</h2><small>{target.device?'设备独立地址对应的已发布配置。':'查看正式订阅的匹配顺序和规则集内容。'}</small></div>
+ <div class="sectionhead"><div><h2>{target.device?'这台设备的生效规则':'客户端分流规则'}</h2>{#if target.device}<small>来自设备独立订阅。</small>{/if}</div>
   {#if target.device}<button onclick={()=>onTarget({...target,device:undefined})}>看共享配置</button>{/if}</div>
  <div class="filters"><label>查看平台<select aria-label="查看平台" value={target.profile} onchange={e=>pick(e.currentTarget.value)} disabled={editing}>{#each entries(profiles) as [k,p]}<option value={k}>{p.name||k}</option>{/each}</select></label>
  <label>输出格式<select aria-label="输出格式" value={target.engine} onchange={e=>pickEngine(e.currentTarget.value)} disabled={editing||!!target.device}>{#each opts as k}<option value={k}>{engineNames[k]||k}</option>{/each}</select></label>
@@ -35,10 +35,10 @@
  <p>每行填写「类型,匹配值,去向」，可用域名、关键词、IP 网段和 {target.engine==='shadowrocket'?'DST-PORT':'DEST-PORT'}。发布后优先于共享规则，作用于此模板下该客户端的所有线路。</p>
  <div class="actions"><button class="solid" disabled={saving} onclick={save}>保存到草稿</button><button disabled={saving} onclick={()=>editing=false}>取消</button></div></div>{/if}
  {#if err}<p class="error" role="alert">{err}</p><button onclick={()=>request++}>重试读取</button>{/if}
- {#if result}<div class="sectionhead"><h3>发布 #{result.release} · {asset?'规则集正文':'匹配顺序'}</h3>{#if asset}<button onclick={()=>{asset='';offset=0}}>返回规则</button>{/if}</div>
+ {#if result}<div class="sectionhead"><h3>发布 #{result.release} · {asset?'规则集正文':'匹配顺序'}</h3>{#if result.count!==undefined}<small>共 {result.count} 行{result.count>100?' · '+(offset+1)+'–'+Math.min(offset+100,result.count):''}</small>{/if}{#if asset}<button onclick={()=>{asset='';offset=0}}>返回规则</button>{/if}</div>
  {#if result.desktop_skipped}<p>此 iOS 配置已略过 {result.desktop_skipped} 条桌面进程规则。域名、端口及 IP 规则仍按下方顺序匹配。</p>{/if}
  {#if result.error}<p class="error">此格式未生成：{result.error}</p>{:else if result.binary}<p>MRS 二进制规则集 · {result.bytes} 字节。选择 Apple 文本格式可查看转换后的规则集。</p>
- {:else}<small>共 {result.count} 行{result.count?' · '+(offset+1)+'–'+Math.min(offset+100,result.count):''}</small><pre class="rules-code">{result.lines?.join('\n')}</pre>
+ {:else}<pre class="rules-code">{result.lines?.join('\n')}</pre>
  {#if (result.count||0)>100}<div class="actions"><button disabled={offset===0} onclick={()=>offset-=100}>上一页</button><button disabled={offset+100>=(result?.count||0)} onclick={()=>offset+=100}>下一页</button></div>{/if}
  {#if result.resources?.length}<details><summary>引用的规则集 · {result.resources.length}</summary><div class="actions">{#each result.resources as r}<button onclick={()=>{asset=r.key;offset=0}}>{r.name}</button>{/each}</div></details>{/if}{/if}{:else if !err}<p>正在读取发布结果…</p>{/if}
 </section>

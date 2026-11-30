@@ -6,11 +6,12 @@ exec 9>/opt/magicpanel-v2/deploy.lock
 flock -n 9 || { echo '有其他部署或同步在运行'; exit 1; }
 test ! -e /opt/magicpanel-v2/state/.deploy-hold
 if [[ "${1-}" = --follow ]]; then
-    read -r revision active imported published picked < <(docker compose exec -T studio python -c '
+    read -r revision active imported published picked generation < <(docker compose exec -T studio python -c '
 from studio import store as s
 with s.tx() as c:
     rev,w=s.workspace(c);live=c.execute("SELECT r.id,r.revision FROM live l JOIN releases r ON r.id=l.release").fetchone()
-    print(rev,live[0],w.get("origin_build",0),live[1],w.get("launch_revision",0))')
+    print(rev,live[0],w.get("origin_build",0),live[1],w.get("launch_revision",0),w.get("workspace_generation",0))')
+    [[ "$generation" != 3 ]] || exit 0  # Independent workspace; no legacy baseline to follow.
     latest=$(docker exec magicpanel python -c '
 import sqlite3
 with sqlite3.connect("file:/app/data/magicpanel.db?mode=ro",uri=True) as c:print(c.execute("SELECT id FROM builds WHERE status=? ORDER BY status_updated_at DESC LIMIT 1",("PRODUCTION",)).fetchone()[0])')
